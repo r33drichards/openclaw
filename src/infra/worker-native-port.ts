@@ -9,7 +9,7 @@ const portValidation = {
 };
 
 export function nativePortIsOpen(port: MessagePort): boolean {
-  if (process.versions.bun) {
+  if (process.versions.bun || process.versions.edge) {
     const referenced = port.hasRef();
     port.unref();
     port.ref();

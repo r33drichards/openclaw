@@ -70,6 +70,15 @@ export function cancelWorkerNativeSections(state: WorkerNativeSectionState): voi
   Atomics.notify(state, 0);
 }
 
+function waitForSectionChange(state: WorkerNativeSectionState, observed: number) {
+  if (typeof Atomics.waitAsync !== "function") {
+    return new Promise<void>((resolve) => {
+      setTimeout(resolve, 5);
+    });
+  }
+  return Atomics.waitAsync(state, 0, observed).value;
+}
+
 export function observeWorkerTaskCancellation(
   state: WorkerNativeSectionState,
   isActive: () => boolean,
@@ -86,7 +95,7 @@ export function observeWorkerTaskCancellation(
         onCancelled();
         return;
       }
-      await Atomics.waitAsync(state, 0, observed).value;
+      await waitForSectionChange(state, observed);
     }
   })();
   return () => {
@@ -108,7 +117,7 @@ export function waitForWorkerNativeSections(
       if (observed < SECTION) {
         return;
       }
-      await Atomics.waitAsync(state, 0, observed).value;
+      await waitForSectionChange(state, observed);
     }
   })();
 }
