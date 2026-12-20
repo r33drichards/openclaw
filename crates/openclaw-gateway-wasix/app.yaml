@@ -1,0 +1,7 @@
+kind: wasmer.io/App.v0
+name: openclaw-gateway-wasix
+package: .
+env:
+  PORT: "8080"
+  OPENCLAW_GATEWAY_BIND: "0.0.0.0"
+  OPENAI_MODEL: "gpt-5.5"

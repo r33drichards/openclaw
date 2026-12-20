@@ -1,0 +1,14 @@
+[package]
+version = "0.1.0"
+description = "OpenClaw text gateway for Wasmer"
+entrypoint = "openclaw-gateway-wasix"
+
+[[module]]
+name = "openclaw-gateway-wasix"
+source = "target/wasm32-wasmer-wasi/release/openclaw-gateway-wasix.wasm"
+abi = "wasi"
+
+[[command]]
+name = "openclaw-gateway-wasix"
+module = "openclaw-gateway-wasix"
+runner = "wasi"

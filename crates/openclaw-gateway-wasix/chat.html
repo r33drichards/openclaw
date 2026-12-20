@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>OpenClaw · Gateway chat</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        color: #faf7f5;
+        background: #121315;
+        --coral: #ff8c76;
+        --muted: #b1b1b8;
+        --edge: #35363c;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: auto;
+        max-width: 850px;
+        padding: 0 clamp(16px, 4vw, 38px);
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+      }
+      header,
+      form {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+      }
+      header {
+        padding: 20px 0;
+        border-bottom: 1px solid var(--edge);
+        font-weight: 650;
+        letter-spacing: -0.03em;
+      }
+      header span {
+        margin-right: auto;
+      }
+      svg {
+        color: var(--coral);
+      }
+      small,
+      p {
+        color: var(--muted);
+        font-weight: 400;
+        letter-spacing: 0;
+      }
+      small {
+        font-size: 13px;
+      }
+      section {
+        width: 100%;
+        max-width: 440px;
+        margin: auto;
+        padding: 32px 0;
+      }
+      h1 {
+        font-size: clamp(30px, 5vw, 39px);
+        line-height: 1.15;
+        letter-spacing: -0.045em;
+        margin: 0.35em 0;
+      }
+      p {
+        margin: 0.7em 0 1.4em;
+      }
+      label,
+      .author {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      form {
+        margin-top: 8px;
+      }
+      input,
+      textarea,
+      button,
+      a {
+        border: 1px solid var(--edge);
+        border-radius: 11px;
+        font: inherit;
+        padding: 12px 15px;
+        color: inherit;
+      }
+      input,
+      textarea {
+        flex: 1;
+        min-width: 0;
+        background: #1d1e22;
+      }
+      textarea {
+        resize: none;
+        line-height: 24px;
+      }
+      button,
+      a {
+        display: inline-block;
+        cursor: pointer;
+        font-weight: 650;
+        color: #241514;
+        background: var(--coral);
+        border-color: transparent;
+        text-decoration: none;
+      }
+      button:hover,
+      a:hover {
+        filter: brightness(1.1);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: wait;
+      }
+      :focus-visible {
+        outline: 2px solid #ffb3a2;
+        outline-offset: 3px;
+      }
+      #leave {
+        color: #eee;
+        background: transparent;
+        font-size: 14px;
+        padding: 7px 12px;
+        border-color: var(--edge);
+      }
+      code {
+        display: block;
+        font: bold 26px monospace;
+        letter-spacing: 0.12em;
+        color: var(--coral);
+        margin: 22px 0;
+        overflow-wrap: anywhere;
+      }
+      main {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        padding: 0 0 18px;
+      }
+      #log {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 24px 6px;
+      }
+      #log:empty {
+        display: none;
+      }
+      #log:not(:empty) + h1 {
+        display: none;
+      }
+      main h1 {
+        margin: auto;
+        text-align: center;
+      }
+      article {
+        margin: 0 0 22px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .author {
+        display: block;
+        margin-bottom: 5px;
+        color: var(--coral);
+      }
+      .mine {
+        background: #25262b;
+        padding: 12px 16px;
+        width: fit-content;
+        max-width: 88%;
+        margin-left: auto;
+        border-radius: 16px 16px 3px;
+      }
+      .mine .author {
+        color: #cdccd1;
+      }
+      #status {
+        color: var(--muted);
+        font-size: 14px;
+        text-align: center;
+        padding: 10px 0;
+      }
+      #status.error {
+        color: #ffab99;
+      }
+      @media (max-width: 460px) {
+        header small {
+          display: none;
+        }
+        form {
+          gap: 8px;
+        }
+        input,
+        textarea,
+        button {
+          padding: 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+        <path
+          fill="currentColor"
+          d="M10 2C1 5 0 16 8 21l-1 5 6 4 2-10C18 13 14 9 10 7l-1 6C6 10 8 5 10 2Zm12 0c9 3 10 14 2 19l1 5-6 4-2-10c-3-7 1-11 5-13l1 6c3-3 1-8-1-11Z"
+        />
+      </svg>
+      <span>OpenClaw</span><small>Wasmer gateway</small>
+      <button id="leave" hidden>Disconnect</button>
+    </header>
+    <section id="access">
+      <h1>Connect to chat</h1>
+      <p>Enter the private gateway token for this deployment.</p>
+      <label for="token">Gateway token</label>
+      <form id="connect" autocomplete="off">
+        <input
+          id="token"
+          type="password"
+          autocomplete="off"
+          required
+          spellcheck="false"
+          autocapitalize="off"
+        />
+        <button>Connect</button>
+      </form>
+    </section>
+    <section id="auth" hidden>
+      <h1>Sign in with ChatGPT</h1>
+      <p>
+        Use your ChatGPT account for this conversation. Disconnecting clears the login and chat
+        history.
+      </p>
+      <button id="start">Get a device code</button>
+      <div id="approval" hidden>
+        Enter this code on OpenAI’s site. Keep it private and leave this tab open.
+        <code id="code"></code>
+        <a href="https://auth.openai.com/codex/device" target="_blank" rel="noreferrer noopener"
+          >Open ChatGPT sign-in ↗</a
+        >
+      </div>
+    </section>
+    <main id="chat" hidden>
+      <div id="log" role="log" aria-label="Conversation"></div>
+      <h1>What’s on your mind?</h1>
+      <form id="compose" autocomplete="off">
+        <textarea
+          id="message"
+          rows="1"
+          aria-label="Message"
+          placeholder="Message OpenClaw"
+          required
+        ></textarea>
+        <button>Send</button>
+      </form>
+    </main>
+    <div id="status" role="status" aria-live="polite"></div>
+    <script type="module">
+      const $ = (id) => document.getElementById(id);
+      const secure = location.protocol === "https:";
+      const sessionKey = "agent:main:main";
+      let socket, loginId, runId, pending, timer;
+      function status(text, error = false) {
+        $("status").textContent = text;
+        $("status").classList.toggle("error", error);
+      }
+      function show(page) {
+        for (const id of ["access", "auth", "chat"]) $(id).hidden = page !== id;
+        $("leave").hidden = !socket;
+        $("code").textContent = "";
+        $("approval").hidden = true;
+        $("start").hidden = false;
+        $("start").disabled = false;
+        $("compose").querySelector("button").disabled = false;
+        status(page === "chat" ? "Disconnecting clears this conversation." : "");
+        $({ access: "token", auth: "start", chat: "message" }[page]).focus();
+      }
+      function disconnect(reason = "") {
+        clearTimeout(timer);
+        socket?.close();
+        socket = loginId = runId = pending = null;
+        $("token").value = $("message").value = "";
+        $("token").disabled = $("connect").querySelector("button").disabled = false;
+        $("log").replaceChildren();
+        show("access");
+        status(reason, !!reason);
+      }
+      function request(method, params) {
+        const id = crypto.randomUUID();
+        pending = { id, method };
+        socket.send(JSON.stringify({ type: "req", id, method, params }));
+      }
+      function append(author, text) {
+        const row = document.createElement("article");
+        if (author === "You") row.className = "mine";
+        const label = document.createElement("span");
+        label.className = "author";
+        label.textContent = author;
+        row.append(label, document.createTextNode(text));
+        $("log").append(row);
+        $("log").scrollTop = $("log").scrollHeight;
+        return row;
+      }
+      function finish(text, failed) {
+        runId = null;
+        $("compose").querySelector("button").disabled = false;
+        if (failed) {
+          if (!$("message").value) $("message").value = $("log").lastChild.lastChild.textContent;
+          $("log").lastChild.remove();
+        } else append("OpenClaw", text);
+        status(failed ? text : "Disconnecting clears this conversation.", failed);
+        $("message").focus();
+      }
+      function handle({ type, id, ok, event, payload, error }) {
+        if (type === "event" && event === "connect.challenge" && $("token").value && !pending) {
+          request("connect", {
+            minProtocol: 4,
+            maxProtocol: 4,
+            role: "operator",
+            scopes: ["operator.read", "operator.write"],
+            client: { id: "webchat-ui", mode: "webchat", version: "0.1.0", platform: "web" },
+            auth: { token: $("token").value.trim() },
+          });
+          $("token").value = "";
+        } else if (type === "res" && pending && pending.id === id) {
+          const { method } = pending;
+          pending = null;
+          if (method === "connect") {
+            clearTimeout(timer);
+            if (!ok || payload?.protocol !== 4)
+              return disconnect("Connection refused. Check the gateway token and try again.");
+            show(payload.features.methods.includes("account.login.start") ? "auth" : "chat");
+          } else if (method === "account.login.start") {
+            if (!ok) {
+              show("auth");
+              return status("Sign-in could not start. Please try again.", true);
+            }
+            loginId = payload.loginId;
+            $("code").textContent = payload.userCode;
+            $("start").hidden = true;
+            $("approval").hidden = false;
+            status("Waiting for approval…");
+          } else if (!ok) finish(error?.message || "Message rejected.", true);
+        } else if (
+          type === "event" &&
+          event === "account.login.completed" &&
+          loginId &&
+          loginId === payload.loginId
+        ) {
+          loginId = null;
+          show(payload.success ? "chat" : "auth");
+          if (!payload.success)
+            status("Sign-in expired or was declined. Request a new code to retry.", true);
+        } else if (
+          type === "event" &&
+          event === "chat" &&
+          runId &&
+          payload.runId === runId &&
+          payload.sessionKey === sessionKey
+        ) {
+          if (payload.state === "final")
+            finish(payload.message.content.map((part) => part.text).join(""), false);
+          if (payload.state === "error")
+            finish(payload.errorMessage || "Could not get a reply. Try again.", true);
+        }
+      }
+      $("connect").onsubmit = (e) => {
+        e.preventDefault();
+        if (socket) return;
+        if (
+          !secure &&
+          !(location.protocol === "http:" && ["localhost", "127.0.0.1"].includes(location.hostname))
+        ) {
+          return disconnect("Open the gateway over HTTPS or on localhost.");
+        }
+        const ws = (socket = new WebSocket((secure ? "wss://" : "ws://") + location.host + "/"));
+        $("token").disabled = $("connect").querySelector("button").disabled = true;
+        $("leave").hidden = false;
+        status("Connecting…");
+        timer = setTimeout(() => disconnect("Connection timed out. Try again."), 30000);
+        ws.onmessage = (e) => {
+          if (socket !== ws) return;
+          try {
+            handle(JSON.parse(e.data));
+          } catch {
+            disconnect("Unexpected gateway reply. Reconnect to try again.");
+          }
+        };
+        ws.onclose = () => {
+          if (socket === ws) disconnect("Connection closed. Reconnect to start a new chat.");
+        };
+      };
+      $("leave").onclick = () => disconnect();
+      $("start").onclick = () => {
+        $("start").disabled = true;
+        status("Requesting a device code…");
+        request("account.login.start", {});
+      };
+      $("message").onkeydown = (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          $("compose").requestSubmit();
+        }
+      };
+      $("compose").onsubmit = (e) => {
+        e.preventDefault();
+        const message = $("message").value.trim();
+        if (!message || runId) return;
+        if (new TextEncoder().encode(message).length > 8192)
+          return status("Please send a shorter message.", true);
+        runId = crypto.randomUUID();
+        append("You", message);
+        $("message").value = "";
+        $("compose").querySelector("button").disabled = true;
+        status("Waiting for a reply…");
+        request("chat.send", { sessionKey, message, idempotencyKey: runId });
+      };
+      window.addEventListener("pagehide", () => disconnect());
+    </script>
+  </body>
+</html>
