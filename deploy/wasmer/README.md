@@ -54,6 +54,15 @@ OpenAI-compatible Chat Completions endpoint at
 ChatGPT login or a remote model service. Gateway and model authentication
 are separate.
 
+For the local chat check, start a compatible model on the host before
+running the verifier. The following example uses llama.cpp and a local
+Qwen instruct model in GGUF format.
+
+```sh
+llama-server --model /path/to/qwen.gguf --alias local --host 127.0.0.1 \
+  --port 19191 --ctx-size 32768 --parallel 1 --threads 3 --temp 0
+```
+
 To build only the runtime package after `build-edgejs.sh`, run
 `./deploy/wasmer/run-edgejs.sh package`. The resulting
 `deploy/wasmer/dist-edgejs/openclaw-edgejs.webc` includes Edge.js, the
@@ -69,14 +78,25 @@ wasmer run --stack-size 8388608 \
   deploy/wasmer/dist-edgejs/openclaw-edgejs.webc -- /tests/test-worker-cpu.mjs
 ```
 
-Wait for `http://127.0.0.1:18789/ready` to return HTTP 200. The HTTP listener
-and Control UI can respond minutes before startup finishes.
-Run `node deploy/wasmer/verify-gateway.mjs`
-from the host in another terminal. It compares the served UI module against
-the staged build and uses this checkout's WebSocket client with a temporary
-device identity to list agents. Add `--chat` to request one short reply from
-the local model. These checks require a running gateway. The runtime checks
-alone do not establish that a gateway can serve requests.
+Wait for `http://127.0.0.1:18789/ready` to return HTTP 200. Cold startup took
+about three minutes in the local test. Open `http://127.0.0.1:18789/` on
+the same host and enter the private test token in the Control UI.
+
+Run the verifier from another host terminal. The first command compares
+the served UI module with the staged build, authenticates a temporary
+device and lists agents. The second uses the Control UI origin, client
+mode and build ID, reads chat history and sends a real model request. Omit
+`--chat` to test the WebSocket connection without a model. These protocol
+checks do not exercise browser rendering.
+
+```sh
+node deploy/wasmer/verify-gateway.mjs
+node deploy/wasmer/verify-gateway.mjs --webchat --chat
+```
+
+The gateway preload keeps newly created or dereferenced WeakRef targets
+alive through the current job on affected QuickJS builds. Without this
+workaround Undici can lose the response before resolving its fetch promise.
 
 ## Stock runtime comparison
 
@@ -126,7 +146,9 @@ read-only SQLite session in a worker thread. It only intercepts the specific
 reader entry point and IPC arguments. The original reader checks file
 identity and handles the read requests. Other subprocesses still have
 separate permission records. Some background jobs that depend on detecting
-the OS process namespace cannot verify gateway ownership on WASIX.
+the OS process namespace cannot verify gateway ownership on WASIX. The
+update watcher reported that error during testing. A separate snapshot
+cleanup process also failed to access the private cache directory.
 
 The bundled Node JS library meets the launcher's minimum version but is
 below its recommended security patch level. Keep the service on loopback.

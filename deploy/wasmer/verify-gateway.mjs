@@ -12,7 +12,10 @@ const get = async (url) => {
   return res;
 };
 const html = await (await get(origin + "/")).text();
-assert.match(html, /data-openclaw-control-ui-build-id/);
+const build = JSON.parse(readFileSync(new URL("dist/build-info.json", staged), "utf8"));
+const assetId = /data-openclaw-control-ui-build-id="([^"]+)"/.exec(html)?.[1];
+assert.ok(assetId?.startsWith(build.buildId + "-"), "Control UI build ID mismatch");
+assert.ok(readFileSync(new URL("dist/control-ui/index.html", staged), "utf8").includes(assetId));
 assert.match(html, /<openclaw-app\b/);
 const asset = /src="(?:\.\/|\/)(assets\/[\w.-]+\.js)"/.exec(html)?.[1];
 assert.ok(asset, "Control UI entry point missing");
@@ -30,11 +33,20 @@ const raw = publicKey.export({ format: "jwk" }).x;
 const ready = Promise.withResolvers();
 const end = Promise.withResolvers();
 const runId = randomUUID();
+const webchat = process.argv.includes("--webchat");
+const sessionKey = "agent:main:main";
 const client = new GatewayClient({
   url: "ws://127.0.0.1:18789",
   token: readFileSync(new URL("wasmer/state/private-test-token", staged), "utf8").trim(),
-  clientName: "cli",
-  mode: "cli",
+  ...(webchat
+    ? {
+        clientName: "openclaw-control-ui",
+        clientVersion: build.version,
+        clientBuildId: build.buildId,
+        mode: "webchat",
+        origin,
+      }
+    : { clientName: "cli", mode: "cli" }),
   role: "operator",
   scopes: ["operator.read", "operator.write"],
   deviceIdentity: {
@@ -73,9 +85,14 @@ try {
     "Missing main agent",
   );
   console.log(`WebSocket protocol ${hello.protocol} authenticated and listed main`);
+  if (webchat) {
+    const history = await client.request("chat.history", { sessionKey, limit: 10 });
+    assert.ok(Array.isArray(history.messages));
+    console.log(`Webchat read ${history.messages.length} recent messages`);
+  }
   if (process.argv.includes("--chat")) {
     const turn = await client.request("chat.send", {
-      sessionKey: "agent:main:main",
+      sessionKey,
       message: "Reply with just the word apricot.",
       idempotencyKey: runId,
     });

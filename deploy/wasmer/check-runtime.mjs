@@ -4,7 +4,14 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isMainThread, Worker } from "node:worker_threads";
 import { acquireFileLockSync } from "@openclaw/fs-safe/file-lock";
+import { fetch as undiciFetch } from "undici";
 import { stateDir } from "./state.mjs";
+
+const ref = new WeakRef({ value: 42 });
+assert.equal(ref.deref()?.value, 42);
+const response = await undiciFetch("data:text/plain,openclaw");
+assert.equal(response.status, 200);
+assert.equal(await response.text(), "openclaw");
 
 const dist = new URL("../dist/", import.meta.url);
 const chunks = readdirSync(dist).filter((name) =>
