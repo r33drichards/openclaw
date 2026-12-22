@@ -43,8 +43,10 @@ private. Do not commit or publish the staging directory.
 Both `check` and `gateway` launch the packaged runtime. The script builds
 that package when missing or older than the runtime. The raw Wasm binary
 alone lacks the executable at `/bin/edge` that the gateway needs to start
-children. The package check actually starts a second Edge.js process and
-checks that it cannot open the gateway configuration.
+children. The package check starts a second Edge.js process and checks
+that it cannot open the gateway configuration. It also verifies the bundled
+SQLite reader can read a synthetic database, complete a framed transfer
+and shut down.
 
 The test gateway binds to IPv4 loopback on port 18789 and uses a local
 OpenAI-compatible Chat Completions endpoint at
@@ -119,16 +121,22 @@ establish host file permissions or isolate untrusted code in the same guest.
 The gateway sets `EDGE_WASIX_PRIVATE_FS=child` for subprocesses. Unlike
 worker threads, those processes have separate handle tables. They start with
 empty permission records and cannot use the parent's private files through
-the wrapped filesystem calls. Features that require subprocesses to open the
-same state database need additional support. The bundled Node JS library
-meets the launcher's minimum version but is below its recommended security
-patch level. Keep the service on loopback.
+the wrapped filesystem calls. The gateway preload launches the bundled
+read-only SQLite session in a worker thread. It only intercepts the specific
+reader entry point and IPC arguments. The original reader checks file
+identity and handles the read requests. Other subprocesses still have
+separate permission records. Some background jobs that depend on detecting
+the OS process namespace cannot verify gateway ownership on WASIX.
+
+The bundled Node JS library meets the launcher's minimum version but is
+below its recommended security patch level. Keep the service on loopback.
 
 The WASI SQLite VFS lacks shared memory for the WAL index. The private tree
 uses OpenClaw's existing rollback-journal policy, which requires SQLite to
-confirm DELETE mode. The test checks an authorization policy that permits
-a read and rejects writes. A worker with a restricted environment still
-needs to see the same private filesystem.
+confirm DELETE mode. The adapter supports SQLite scalar callbacks used to
+read transcript fields and observe writes. Tests cover direct-only access,
+blobs, embedded NULs, 64-bit integers, callback errors and an authorization
+policy that permits a read and rejects writes.
 
 ## Stock Edge.js 0.2.5 limitations
 
@@ -157,8 +165,8 @@ check_openclaw_wasmer /app/wasmer/check-directory.mjs
 SQLite uses the WASI dotfile VFS with rollback journals. Test results on a
 local mounted directory do not establish crash recovery or locking guarantees
 on Edge volumes. This subset supports positional parameters and synchronous
-statements. It lacks WAL, application-defined functions, online backup,
-and extension loading. In the experimental guest, the preload
+statements. It lacks WAL, aggregate callbacks, online backup,
+and extension loading. On stock Edge.js 0.2.5 the preload
 reports hard links as unsupported because the runtime returns conflicting link
 counts for a descriptor and its paths. This lets fs-safe use its exclusive-create
 path. Only a directory fsync error confirmed by fstat is translated to ENOTSUP.

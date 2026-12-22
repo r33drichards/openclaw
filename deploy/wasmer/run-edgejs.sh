@@ -64,8 +64,10 @@ if [[ ${1:-check} == check ]]; then
     "${guest[@]}" --env NODE_OPTIONS=--import=/app/wasmer/runtime.mjs \
       "$runtime" -- "/app/wasmer/$test.mjs"
   done
-  "${guest[@]}" --env NODE_OPTIONS=--import=/app/wasmer/gateway.mjs \
-    "$runtime" -- /app/wasmer/check-child.mjs
+  for test in check-child check-reader; do
+    "${guest[@]}" --env NODE_OPTIONS=--import=/app/wasmer/gateway.mjs \
+      "$runtime" -- "/app/wasmer/$test.mjs"
+  done
   exit 0
 fi
 

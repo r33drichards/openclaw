@@ -58,6 +58,28 @@ try {
   db.setAuthorizer(() => undefined);
   assert.throws(() => db.exec("DELETE FROM test"), TypeError);
   db.setAuthorizer(null);
+  db.function("project", { deterministic: true, directOnly: true }, (text, bytes, count, empty) => {
+    assert.deepEqual(bytes, new Uint8Array([128, 0, 255]));
+    assert.equal(count, 1);
+    assert.equal(empty, null);
+    return text;
+  });
+  assert.equal(db.prepare("SELECT project(text,bytes,id,NULL) AS x FROM test").get().x, "a\0☃\0");
+  db.exec("CREATE VIEW indirect AS SELECT project(text,bytes,id,NULL) FROM test");
+  assert.throws(() => db.prepare("SELECT * FROM indirect").get(), /unsafe use of project/);
+  db.function("echo", (value) => value);
+  assert.deepEqual(
+    db.prepare("SELECT echo(bytes) AS x FROM test").get().x,
+    new Uint8Array([128, 0, 255]),
+  );
+  db.function("echo", { useBigIntArguments: true }, (value) => value + 1n);
+  const exact = db.prepare("SELECT echo(9007199254740992) AS x");
+  exact.setReadBigInts(true);
+  assert.equal(exact.get().x, 9007199254740993n);
+  db.function("echo", () => {
+    throw new Error("Projection failed");
+  });
+  assert.throws(() => db.prepare("SELECT echo()").get(), /Projection failed/);
   db.prepare("INSERT INTO search VALUES (?)").run("frozen lake");
   assert.equal(
     db.prepare("SELECT count(*) AS n FROM search WHERE search MATCH ?").get("lake").n,

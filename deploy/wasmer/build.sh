@@ -23,6 +23,8 @@ set --
 for name in open_v2 close_v2 exec errmsg errstr extended_errcode busy_timeout db_filename \
   get_autocommit changes64 last_insert_rowid prepare_v2 finalize step \
   bind_null bind_int64 bind_double bind_text bind_blob \
+  value_type value_int64 value_double value_text value_bytes value_blob \
+  result_null result_double result_int64 result_text result_blob \
   column_count column_type column_name column_bytes column_int64 column_double column_text \
   column_blob column_table_name column_origin_name column_database_name column_decltype; do
   set -- "$@" "-Wl,--export=sqlite3_$name"
@@ -33,6 +35,7 @@ done
   -DSQLITE_DEFAULT_FOREIGN_KEYS=1 -DSQLITE_DQS=0 -DSQLITE_ENABLE_MATH_FUNCTIONS \
   -Wl,-z,stack-size=1048576 -Wl,--export=malloc -Wl,--export=free "$@" \
   -I"$tmp/sqlite-amalgamation-3550000" -Wl,--export=set_authorizer sqlite-authorizer.c \
+  -Wl,--export=register_scalar sqlite-scalar.c \
   "$tmp/sqlite-amalgamation-3550000/sqlite3.c" -o dist/wasmer/sqlite.wasm -lm
 
 node --input-type=module - <<'JS'

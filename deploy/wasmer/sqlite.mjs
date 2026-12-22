@@ -99,10 +99,77 @@ function authorize(db, action, first, second, database, source) {
   }
 }
 
+// Keep callbacks alive until SQLite drops them, including delayed close_v2.
+const scalars = new Map();
+const scalarErrors = new Map();
+let nextScalarId = 1;
+function scalar(id, context, argc, argv) {
+  const registration = scalars.get(id);
+  if (!registration) {
+    return 1;
+  }
+  const { db, callback, big } = registration;
+  try {
+    // sqlite3_value ** is an array of wasm32 pointers. Copy arguments out
+    // before calling user code, which can cause the Wasm memory to grow.
+    const args = Array.from({ length: argc }, (_, i) =>
+      scalarArgument(memory().readUInt32LE(argv + i * 4), big),
+    );
+    scalarResult(context, callback(...args));
+    return 0;
+  } catch (error) {
+    scalarErrors.set(db, error);
+    return 1;
+  }
+}
+
+function scalarArgument(value, big) {
+  switch (api.sqlite3_value_type(value)) {
+    case 1:
+      return integer(api.sqlite3_value_int64(value), big);
+    case 2:
+      return api.sqlite3_value_double(value);
+    case 3: {
+      const ptr = api.sqlite3_value_text(value);
+      const len = api.sqlite3_value_bytes(value);
+      return memory().toString("utf8", ptr, ptr + len);
+    }
+    case 4: {
+      const ptr = api.sqlite3_value_blob(value);
+      const len = api.sqlite3_value_bytes(value);
+      return new Uint8Array(memory().subarray(ptr, ptr + len));
+    }
+    case 5:
+      return null;
+    default:
+      throw new TypeError("Unsupported SQLite scalar argument");
+  }
+}
+
+function scalarResult(context, result) {
+  if (result === null || result === undefined) {
+    return api.sqlite3_result_null(context);
+  }
+  if (typeof result === "number") {
+    return api.sqlite3_result_double(context, result);
+  }
+  if (typeof result === "bigint") {
+    if (BigInt.asIntN(64, result) !== result) {
+      throw new RangeError("SQLite integer out of range");
+    }
+    return api.sqlite3_result_int64(context, result);
+  }
+  if (typeof result === "string" || result instanceof Uint8Array) {
+    const fn = typeof result === "string" ? api.sqlite3_result_text : api.sqlite3_result_blob;
+    return withBytes(result, (ptr, length) => fn(context, ptr, length, TRANSIENT));
+  }
+  throw new TypeError("Unsupported SQLite scalar result");
+}
+
 const module = new WebAssembly.Module(fs.readFileSync(new URL("./sqlite.wasm", import.meta.url)));
 const instance = new WebAssembly.Instance(module, {
   wasi_snapshot_preview1: wasi.wasiImport,
-  openclaw: { authorize },
+  openclaw: { authorize, scalar, releaseScalar: (id) => scalars.delete(id) },
 });
 wasi.initialize(instance);
 const api = instance.exports;
@@ -154,6 +221,11 @@ function string(ptr) {
 function check(db, code) {
   if (!code) {
     return;
+  }
+  if (scalarErrors.has(db)) {
+    const error = scalarErrors.get(db);
+    scalarErrors.delete(db);
+    throw error;
   }
   const policy = authorizers.get(db);
   if (policy && Object.hasOwn(policy, "error")) {
@@ -281,7 +353,39 @@ export class DatabaseSync {
     const db = handleOf(this);
     check(db, api.sqlite3_close_v2(db));
     authorizers.delete(db);
+    scalarErrors.delete(db);
     handles.delete(this);
+  }
+  function(name, optionsOrCallback, fn) {
+    const db = handleOf(this);
+    const callback = typeof optionsOrCallback === "function" ? optionsOrCallback : fn;
+    const options = typeof optionsOrCallback === "function" ? {} : optionsOrCallback;
+    if (
+      typeof name !== "string" ||
+      name.includes("\0") ||
+      typeof callback !== "function" ||
+      !options ||
+      typeof options !== "object"
+    ) {
+      throw new TypeError("Invalid SQLite scalar function");
+    }
+    for (const flag of ["deterministic", "directOnly", "varargs", "useBigIntArguments"]) {
+      if (options[flag] !== undefined && typeof options[flag] !== "boolean") {
+        throw new TypeError(`Invalid SQLite scalar option ${flag}`);
+      }
+    }
+    const arity = options.varargs ? -1 : callback.length;
+    const deterministic = Number(options.deterministic === true);
+    const directOnly = Number(options.directOnly === true);
+    const big = options.useBigIntArguments === true;
+    if (nextScalarId > 0x7fffffff) {
+      throw new RangeError("SQLite scalar function limit reached");
+    }
+    withBytes(name, (ptr) => {
+      const id = nextScalarId++;
+      scalars.set(id, { db, callback, big });
+      check(db, api.register_scalar(db, ptr, arity, deterministic, directOnly, id));
+    });
   }
   setAuthorizer(callback) {
     const db = handleOf(this);
