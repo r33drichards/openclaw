@@ -47,11 +47,20 @@ namespace {
 constexpr char kRoot[] = "/edge-private";
 // A descriptor continues to refer to its node across rename, unlink and name
 // reuse. Wasmer can reuse the same inode number when a path is recreated.
-using Node = std::shared_ptr<mode_t>;
+struct GuestInode {
+  mode_t mode;
+  ino_t number;
+};
+using Node = std::shared_ptr<GuestInode>;
 struct State {
   std::recursive_mutex lock;
   std::map<std::string, Node> entries;
   std::map<int, Node> descriptors;
+  ino_t next_inode = 1;
+
+  Node Allocate(mode_t mode) {
+    return std::make_shared<GuestInode>(GuestInode{mode & 0700u, next_inode++});
+  }
 };
 State* state = nullptr;
 
@@ -93,7 +102,7 @@ struct Path {
       const auto part = raw.substr(pos, end - pos);
       pos = end;
       if (owned) {
-        if (!node || !(*node & S_IXUSR)) {
+        if (!node || !(node->mode & S_IXUSR)) {
           error = node ? EACCES : ENOENT;
           return;
         }
@@ -122,19 +131,19 @@ struct Path {
     if (error) return Fail(error);
     if (!owned) return 0;
     if (!node) return Fail(ENOENT);
-    return (*node & need) == need ? 0 : Fail(EACCES);
+    return (node->mode & need) == need ? 0 : Fail(EACCES);
   }
 
   int ModifyParent() const {
     if (error) return Fail(error);
     if (!owned) return 0;
     if (!parent) return Fail(EBUSY);
-    return *parent & S_IWUSR ? 0 : Fail(EACCES);
+    return parent->mode & S_IWUSR ? 0 : Fail(EACCES);
   }
 
   Node Create(mode_t mode) const {
     // Creation defaults never grant any access to other users.
-    auto value = std::make_shared<mode_t>(mode & 0700);
+    auto value = state->Allocate(mode);
     state->entries[name] = value;
     return value;
   }
@@ -142,12 +151,45 @@ struct Path {
 
 int SetMode(const Node& node, mode_t mode) {
   if (!node || (mode & 0077) || (mode & 07000)) return Fail(ENOTSUP);
-  *node = mode & 0700;
+  node->mode = mode & 0700;
   return 0;
 }
 
 void SetStat(struct stat* st, const Node& node) {
-  st->st_mode = (st->st_mode & S_IFMT) | *node;
+  st->st_mode = (st->st_mode & S_IFMT) | node->mode;
+  // A private mount has its own identities. Wasmer's path-derived ino can
+  // otherwise identify two live files after rename followed by name reuse.
+  st->st_dev = 1;
+  st->st_ino = node->number;
+}
+
+// On Wasmer 7.6 a rename over an open destination can report success while
+// the destination still reads the old bytes. Serialize the replacement with
+// all other private operations. Keep the old file until the new name exists.
+int ReplaceFile(const char* from, const char* to) {
+  struct stat src, dst;
+  if (__real_lstat(from, &src) || __real_lstat(to, &dst)) return -1;
+  if (!S_ISREG(src.st_mode) || !S_ISREG(dst.st_mode)) return Fail(ENOTSUP);
+  char scratch[] = "/edge-private/.replace-XXXXXX";
+  if (!__real_mkdtemp(scratch)) return -1;
+  // libc's mkdtemp can call our wrapped mkdir. The temporary directory
+  // belongs to the replacement operation, never to the guest namespace.
+  state->entries.erase(scratch);
+  std::string previous = std::string(scratch) + "/previous";
+  if (__real_rename(to, previous.c_str())) {
+    const int error = errno;
+    __real_rmdir(scratch);
+    return Fail(error);
+  }
+  if (__real_rename(from, to)) {
+    const int error = errno;
+    if (__real_rename(previous.c_str(), to)) return Fail(EIO);
+    __real_rmdir(scratch);
+    return Fail(error);
+  }
+  __real_unlink(previous.c_str());
+  __real_rmdir(scratch);
+  return 0;
 }
 }  // namespace
 
@@ -158,7 +200,7 @@ bool EdgeInitPrivateFs() {
   if (__real_mkdir(kRoot, 0700) != 0) return false;
   // Wrappers can run during process teardown, including after static destructors.
   state = new State();
-  state->entries.emplace(kRoot, std::make_shared<mode_t>(0700));
+  state->entries.emplace(kRoot, state->Allocate(0700));
   return true;
 }
 
@@ -238,8 +280,9 @@ int __wrap_rename(const char* from, const char* to) {
   if (a.Check() || a.ModifyParent() || b.ModifyParent()) return -1;
   if (a.owned != b.owned) return Fail(EXDEV);
   if (!a.owned) return __real_rename(from, to);
+  if (a.name == b.name) return 0;
   if (b.name.starts_with(a.name + "/")) return Fail(EINVAL);
-  if (__real_rename(from, to)) return -1;
+  if (b.node ? ReplaceFile(from, to) : __real_rename(from, to)) return -1;
   std::vector<std::pair<std::string, Node>> moved;
   const auto prefix = a.name + "/";
   for (auto it = state->entries.lower_bound(prefix);

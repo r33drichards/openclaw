@@ -92,6 +92,25 @@ async function checkMain() {
   fs.writeFileSync(renamed, 'parent');
   assert.equal(await fsp.readFile(renamed, 'utf8'), 'parent');
 
+  // Publishing a new config must replace the destination while readers of
+  // the old descriptor retain their original file and permissions.
+  fs.writeFileSync(file, 'new config', { mode: 0o400 });
+  const published = fs.statSync(file, { bigint: true });
+  const previous = fs.openSync(renamed, 'r');
+  try {
+    await fsp.rename(file, renamed);
+    assert.equal(fs.readFileSync(renamed, 'utf8'), 'new config');
+    assert.equal(fs.readFileSync(previous, 'utf8'), 'parent');
+    assert.equal(fs.lstatSync(renamed, { bigint: true }).ino, published.ino);
+    assert.notEqual(fs.fstatSync(previous, { bigint: true }).ino, published.ino);
+    assert.equal(mode(fs.statSync(renamed)), 0o400);
+    fs.writeFileSync(file, 'reuse', { flag: 'wx' });
+    assert.notEqual(fs.statSync(file, { bigint: true }).ino, published.ino);
+    fs.unlinkSync(file);
+  } finally {
+    fs.closeSync(previous);
+  }
+
   // WASIX can reuse an inode after rmSync. The old handle must not acquire
   // authority over a replacement at the same name.
   const old = fs.openSync(renamed, 'r');

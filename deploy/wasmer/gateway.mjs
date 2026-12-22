@@ -37,7 +37,6 @@ if (isMainThread && !existsSync(configPath)) {
       defaults: {
         workspace: `${stateDir}/workspace`,
         skipBootstrap: true,
-        heartbeat: { every: "0m" },
         memorySearch: { enabled: false },
         thinkingDefault: "off",
         model: { primary: "local/local", fallbacks: [] },
