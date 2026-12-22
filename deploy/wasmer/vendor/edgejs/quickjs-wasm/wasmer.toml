@@ -1,0 +1,24 @@
+[package]
+name = "r33drichards/openclaw-edgejs"
+version = "0.2.5-openclaw.1"
+description = "Experimental Edge.js runtime for the OpenClaw gateway"
+entrypoint = "edge"
+
+[[module]]
+name = "edge"
+source = "../build-quickjs-wasix/edgejs.wasm"
+abi = "wasi"
+
+[[command]]
+name = "edge"
+module = "edge"
+
+[[command]]
+name = "node"
+module = "edge"
+
+[fs]
+"/etc" = "./etc"
+"/node-lib" = "../build-quickjs-wasix/node-lib"
+"/usr/local/ssl" = "../ssl-certs"
+"/usr/share/edge-icu" = "../build-quickjs-wasix/icu"

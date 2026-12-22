@@ -1,0 +1,6 @@
+/dist/
+/dist-edgejs/
+!/vendor/
+/vendor/*
+!/vendor/edgejs/
+!/vendor/edgejs/**
