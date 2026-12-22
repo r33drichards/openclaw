@@ -86,12 +86,13 @@ Keep the guest root ephemeral. Do not mount a host volume at `/` or
 `/edge-private`, or expose symlinks into this tree. Startup refuses an
 existing `/edge-private`. The process creates this directory with mode
 `0700` and maintains owner permissions in memory for new files and directories
-inside it. Creation masks off group and other access. Threads share chmod
-changes. The filesystem denies unauthorized opens, directory enumeration,
+inside it. Creation masks off group and other access. Explicit chmod preserves
+all nine permission bits, and the guest always uses the owner class. Threads
+share changes. The filesystem denies unauthorized opens, directory enumeration,
 search and parent modifications. Use canonical paths without `..`.
 
 In this mode, ordinary mounts retain their WASIX metadata. Changing modes
-on them, creating links, and setting group, other or special bits return
+on them, creating links, and setting special bits return
 `ENOTSUP`. Renames across the boundary return `EXDEV`. The guest's data
 and permission records disappear on exit. This feature does not protect
 against raw WASIX imports, untrusted plugins, other processes, or the host.

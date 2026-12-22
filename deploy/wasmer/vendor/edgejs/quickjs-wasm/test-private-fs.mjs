@@ -54,6 +54,10 @@ async function checkMain() {
   const fd = fs.openSync(file, 'r+');
   try {
     assert.equal(mode(fs.fstatSync(fd)), 0o600);
+    fs.fchmodSync(fd, 0o755);
+    assert.equal(mode(fs.statSync(file)), 0o755);
+    fs.fchmodSync(fd, 0o055);
+    assert.throws(() => fs.openSync(file, 'r'), denied);
     fs.fchmodSync(fd, 0o200);
     assert.equal(mode(fs.fstatSync(fd)), 0o200);
     assert.equal(mode(await fsp.stat(file)), 0o200);

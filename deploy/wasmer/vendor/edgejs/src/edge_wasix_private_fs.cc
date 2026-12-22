@@ -150,8 +150,10 @@ struct Path {
 };
 
 int SetMode(const Node& node, mode_t mode) {
-  if (!node || (mode & 0077) || (mode & 07000)) return Fail(ENOTSUP);
-  node->mode = mode & 0700;
+  if (!node || (mode & 07000)) return Fail(ENOTSUP);
+  // Single-owner guest. Preserve an explicit mode (e.g. executable shims
+  // use 0755), but the caller always falls into the owner permission class.
+  node->mode = mode & 0777;
   return 0;
 }
 
