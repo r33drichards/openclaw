@@ -8,8 +8,8 @@ existing OpenClaw state out of the guest.
 ## Build and run on Linux
 
 This branch includes [the Edge.js runtime source](vendor/edgejs/README.md).
-It runs the original OpenClaw launcher, gateway and built Control UI. The
-runtime remains experimental. The guest is for one trusted app per fresh
+The startup command uses the original OpenClaw launcher, gateway and built
+Control UI. The runtime remains experimental. The guest is for one trusted app per fresh
 instance. Its private files disappear when the process exits.
 
 Tested tool versions include Wasmer 7.6.0, WASI SDK 35, wasixcc 0.4.7,
@@ -45,6 +45,25 @@ OpenAI-compatible Chat Completions endpoint at
 `http://127.0.0.1:19191/v1` with model ID `local`. It does not configure
 ChatGPT login or a remote model service. Gateway and model authentication
 are separate.
+
+To build only the runtime package after `build-edgejs.sh`, run
+`./deploy/wasmer/run-edgejs.sh package`. The resulting
+`deploy/wasmer/dist-edgejs/openclaw-edgejs.webc` includes Edge.js, the
+Node JS libraries, certificates and ICU data. It omits OpenClaw and all
+gateway state. Test it from the repo root with the following command.
+
+```sh
+wasmer run --stack-size 8388608 --env EDGE_WASIX_PRIVATE_FS=1 \
+  --volume "$PWD/deploy/wasmer/vendor/edgejs/quickjs-wasm:/tests" \
+  deploy/wasmer/dist-edgejs/openclaw-edgejs.webc -- /tests/test-private-fs.mjs
+```
+
+After the gateway starts listening, run `node deploy/wasmer/verify-gateway.mjs`
+from the host in another terminal. It compares the served UI module against
+the staged build and uses this checkout's WebSocket client with a temporary
+device identity to list agents. Add `--chat` to request one short reply from
+the local model. These checks require a running gateway. The runtime checks
+alone do not establish that a gateway can serve requests.
 
 ## Stock runtime comparison
 

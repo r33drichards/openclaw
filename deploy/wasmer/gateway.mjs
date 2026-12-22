@@ -34,10 +34,10 @@ if (isMainThread && !existsSync(configPath)) {
     update: { checkOnStart: false },
     tools: { profile: "minimal" },
     agents: {
+      entries: { main: {} },
       defaults: {
         workspace: `${stateDir}/workspace`,
         skipBootstrap: true,
-        memorySearch: { enabled: false },
         thinkingDefault: "off",
         model: { primary: "local/local", fallbacks: [] },
       },

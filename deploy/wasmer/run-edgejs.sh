@@ -7,6 +7,21 @@ build=$PWD/dist-edgejs/build-quickjs-wasix
 app=$PWD/dist
 
 case "${1:-check}" in
+  package)
+    # Wasmer resolves manifest symlinks before walking the mounted paths.
+    # Copy only the runtime manifest and its data, never the staged app.
+    test -f "$build/edgejs.wasm" || { echo "Run build-edgejs.sh first." >&2; exit 1; }
+    package=$(mktemp -d "$PWD/dist-edgejs/package.XXXXXXXX")
+    trap 'rm -rf "$package"' EXIT
+    cp -R vendor/edgejs/quickjs-wasm/{wasmer.toml,etc} "$package/"
+    mkdir "$package/licenses"
+    cp vendor/edgejs/{LICENSE,LICENSE.node} "$package/licenses/"
+    cp dist-edgejs/napi/quickjs/deps/quickjs/LICENSE "$package/licenses/LICENSE.quickjs"
+    echo '"/usr/share/licenses/openclaw-edgejs" = "./licenses"' >> "$package/wasmer.toml"
+    wasmer package build "$package" --out "$package/openclaw-edgejs.webc"
+    mv "$package/openclaw-edgejs.webc" dist-edgejs/
+    exit 0
+    ;;
   stage)
     # Keep workspace symlinks within one WASIX volume. Refuse stale copies.
     test -f "$app/wasmer/sqlite.wasm" && test -f ../../dist/control-ui/index.html || {
@@ -25,7 +40,7 @@ case "${1:-check}" in
     exit 0
     ;;
   check|gateway) ;;
-  *) echo "Usage: $0 stage|check|gateway" >&2; exit 64 ;;
+  *) echo "Usage: $0 package|stage|check|gateway" >&2; exit 64 ;;
 esac
 
 test -f "$build/edgejs.wasm" && test -f "$app/dist/control-ui/index.html" || {
