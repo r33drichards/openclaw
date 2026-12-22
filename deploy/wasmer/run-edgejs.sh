@@ -48,18 +48,24 @@ test -f "$build/edgejs.wasm" && test -f "$app/dist/control-ui/index.html" || {
   exit 1
 }
 
-guest=(wasmer run --stack-size 8388608
-  --volume "$build/node-lib:/node-lib" --volume "$build/icu:/usr/share/edge-icu"
-  --volume "$app:/app" --env EDGE_WASIX_PRIVATE_FS=1)
+# The package installs /bin/edge. A raw .wasm launch can serve HTTP but
+# cannot run OpenClaw's child-runtime probe or launch a child process.
+runtime=$PWD/dist-edgejs/openclaw-edgejs.webc
+if [[ ! -f "$runtime" || "$build/edgejs.wasm" -nt "$runtime" || "$build/node-lib/.edge-builtin-catalog" -nt "$runtime" ]]; then
+  ./run-edgejs.sh package
+fi
+guest=(wasmer run --stack-size 8388608 --volume "$app:/app" --env EDGE_WASIX_PRIVATE_FS=1)
 if [[ ${1:-check} == check ]]; then
   for test in test-private-fs test-worker-cpu; do
     "${guest[@]}" --volume "$PWD/vendor/edgejs/quickjs-wasm:/tests" \
-      "$build/edgejs.wasm" -- "/tests/$test.mjs"
+      "$runtime" -- "/tests/$test.mjs"
   done
   for test in check-directory check check-workers check-runtime; do
     "${guest[@]}" --env NODE_OPTIONS=--import=/app/wasmer/runtime.mjs \
-      "$build/edgejs.wasm" -- "/app/wasmer/$test.mjs"
+      "$runtime" -- "/app/wasmer/$test.mjs"
   done
+  "${guest[@]}" --env NODE_OPTIONS=--import=/app/wasmer/gateway.mjs \
+    "$runtime" -- /app/wasmer/check-child.mjs
   exit 0
 fi
 
@@ -67,4 +73,4 @@ exec "${guest[@]}" '--net=ipv4:allow=127.0.0.1:*' \
   --env HOME=/edge-private --env OPENCLAW_HOME=/edge-private \
   --env OPENCLAW_STATE_DIR=/edge-private --env OPENCLAW_NO_RESPAWN=1 \
   --env NODE_DISABLE_COMPILE_CACHE=1 --env NODE_OPTIONS=--import=/app/wasmer/gateway.mjs \
-  "$build/edgejs.wasm" -- /app/openclaw.mjs gateway run --bind loopback --port 18789
+  "$runtime" -- /app/openclaw.mjs gateway run --bind loopback --port 18789

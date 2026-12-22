@@ -197,6 +197,13 @@ int ReplaceFile(const char* from, const char* to) {
 
 bool EdgeInitPrivateFs() {
   const char* option = getenv("EDGE_WASIX_PRIVATE_FS");
+  if (option && strcmp(option, "child") == 0) {
+    // A new process has its own handle table. It must neither recreate
+    // nor adopt another process's /edge-private entries. An empty registry
+    // makes the parent's tree unavailable to ordinary filesystem calls.
+    state = new State();
+    return true;
+  }
   if (!option || strcmp(option, "1") != 0) return true;
   // Refuse to adopt any existing directory, including a preopened volume.
   if (__real_mkdir(kRoot, 0700) != 0) return false;

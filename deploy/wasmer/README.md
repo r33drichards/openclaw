@@ -40,6 +40,12 @@ guest. Allow several GB for this copy. Stage once per fresh build directory.
 Keep the generated test token in `deploy/wasmer/dist/wasmer/state/private-test-token`
 private. Do not commit or publish the staging directory.
 
+Both `check` and `gateway` launch the packaged runtime. The script builds
+that package when missing or older than the runtime. The raw Wasm binary
+alone lacks the executable at `/bin/edge` that the gateway needs to start
+children. The package check actually starts a second Edge.js process and
+checks that it cannot open the gateway configuration.
+
 The test gateway binds to IPv4 loopback on port 18789 and uses a local
 OpenAI-compatible Chat Completions endpoint at
 `http://127.0.0.1:19191/v1` with model ID `local`. It does not configure
@@ -109,6 +115,14 @@ volume at that path or the guest root. This directory is the only SQLite
 preopen. It holds OpenClaw state and worker temporary files. Thread-shared
 guest permissions apply to ordinary filesystem operations. They cannot
 establish host file permissions or isolate untrusted code in the same guest.
+
+The gateway sets `EDGE_WASIX_PRIVATE_FS=child` for subprocesses. Unlike
+worker threads, those processes have separate handle tables. They start with
+empty permission records and cannot use the parent's private files through
+the wrapped filesystem calls. Features that require subprocesses to open the
+same state database need additional support. The bundled Node JS library
+meets the launcher's minimum version but is below its recommended security
+patch level. Keep the service on loopback.
 
 The WASI SQLite VFS lacks shared memory for the WAL index. The private tree
 uses OpenClaw's existing rollback-journal policy, which requires SQLite to
