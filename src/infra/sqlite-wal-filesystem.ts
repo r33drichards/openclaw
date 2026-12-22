@@ -297,6 +297,15 @@ export function findSqlitePathsOnNetworkFilesystems(targetPaths: readonly string
 }
 
 export function resolvePathJournalPolicy(targetPath: string): SqliteFilesystemJournalPolicy {
+  // The WASI dotfile VFS has no shared memory for a WAL index. Keep the
+  // normal verified rollback policy inside Edge.js's ephemeral guest tree.
+  if (
+    process.versions.edge &&
+    String(process.platform) === "wasi" &&
+    path.posix.resolve(targetPath).startsWith("/edge-private/")
+  ) {
+    return "rollback";
+  }
   if (process.platform === "win32") {
     const normalizedTargetPath = path.win32.normalize(targetPath);
     if (isWindowsUncPath(normalizedTargetPath)) {

@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
-import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+import { constants, DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { isSqliteWalResetSafeVersion } from "../node-sqlite-capabilities.mjs";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "../node-sqlite.mjs";
+import { privateFs, stateDir } from "./state.mjs";
 
 assert.equal(DatabaseSync, createRequire(import.meta.url)("node:sqlite").DatabaseSync);
 assert.equal(DatabaseSync, process.getBuiltinModule("node:sqlite").DatabaseSync);
@@ -14,7 +16,13 @@ assert.equal(sqlite.error, undefined);
 assert.ok(sqlite.available && sqlite.text && sqlite.blob && sqlite.json);
 assert.ok(isSqliteWalResetSafeVersion(sqlite.version));
 
-const filename = fileURLToPath(new URL(`./state/${randomUUID()}.sqlite`, import.meta.url));
+if (privateFs) {
+  assert.equal(nodeRuntimeFailure(process.versions.node, sqlite), null);
+  assert.equal(process.env.OPENCLAW_STATE_DIR, "/edge-private");
+  const outside = fileURLToPath(new URL(`./state/${randomUUID()}.sqlite`, import.meta.url));
+  assert.throws(() => new DatabaseSync(outside), { code: "ERR_SQLITE_ERROR", errcode: 14 });
+}
+const filename = join(stateDir, `${randomUUID()}.sqlite`);
 const db = new DatabaseSync(filename);
 let mode;
 try {
@@ -31,6 +39,25 @@ try {
   db.exec("CREATE VIRTUAL TABLE search USING fts5(message)");
   const insert = db.prepare("INSERT INTO test VALUES (?, ?, ?)");
   assert.equal(insert.run(1, "a\0☃\0", new Uint8Array([128, 0, 255])).changes, 1);
+  db.setAuthorizer((action, table, column, database, source) =>
+    action === constants.SQLITE_SELECT ||
+    (action === constants.SQLITE_READ &&
+      table === "test" &&
+      column === "text" &&
+      database === "main" &&
+      source === null)
+      ? constants.SQLITE_OK
+      : constants.SQLITE_DENY,
+  );
+  assert.equal(db.prepare("SELECT text FROM test").get().text, "a\0☃\0");
+  assert.throws(() => db.exec("DELETE FROM test"), { code: "ERR_SQLITE_ERROR", errcode: 23 });
+  db.setAuthorizer(() => {
+    throw new Error("Authorizer failed");
+  });
+  assert.throws(() => db.exec("DELETE FROM test"), /Authorizer failed/);
+  db.setAuthorizer(() => undefined);
+  assert.throws(() => db.exec("DELETE FROM test"), TypeError);
+  db.setAuthorizer(null);
   db.prepare("INSERT INTO search VALUES (?)").run("frozen lake");
   assert.equal(
     db.prepare("SELECT count(*) AS n FROM search WHERE search MATCH ?").get("lake").n,

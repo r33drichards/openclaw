@@ -5,17 +5,48 @@ The [Rust chat demo](../../crates/openclaw-gateway-wasix) runs separately.
 Treat this directory as a local compatibility test. Keep live credentials and
 existing OpenClaw state out of the guest.
 
-## Reproduce on Linux
+## Build and run on Linux
 
-Use Wasmer CLI 7.6.0, WASI SDK 35, curl, unzip, tar, sha256sum, Node 26.15.1
-and the pnpm version pinned by the root package. From the repository root run
+This branch includes [the Edge.js runtime source](vendor/edgejs/README.md).
+It runs the original OpenClaw launcher, gateway and built Control UI. The
+runtime remains experimental. The guest is for one trusted app per fresh
+instance. Its private files disappear when the process exits.
+
+Tested tool versions include Wasmer 7.6.0, WASI SDK 35, wasixcc 0.4.7,
+Wasmer LLVM 21.1.206, the v2026-10-02.1 WASIX sysroot, Binaryen 123,
+CMake 3.31.6, Node 26.15.1 and the repository's pinned pnpm. Install Git,
+Python 3, Perl, Make, curl, unzip, tar and sha256sum. Install
+[wasixccenv](https://github.com/wasix-org/wasixcc/releases/tag/v0.4.7)
+and put the WASIX compiler and wasm-opt on PATH.
+
+From the repository root, run the following commands in a clean checkout.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm build:runtime
 export WASI_SDK_PATH=/absolute/path/to/wasi-sdk
+./deploy/wasmer/build-edgejs.sh
 ./deploy/wasmer/build.sh
+./deploy/wasmer/run-edgejs.sh stage
+./deploy/wasmer/run-edgejs.sh check
+./deploy/wasmer/run-edgejs.sh gateway
 ```
+
+The Edge.js build fetches the pinned native dependencies into
+`deploy/wasmer/dist-edgejs` and links the vendored sources into that tree.
+Its output includes the guest module, JS library and ICU data. Staging copies
+OpenClaw's dependencies into a single volume to keep pnpm symlinks inside the
+guest. Allow several GB for this copy. Stage once per fresh build directory.
+Keep the generated test token in `deploy/wasmer/dist/wasmer/state/private-test-token`
+private. Do not commit or publish the staging directory.
+
+The test gateway binds to IPv4 loopback on port 18789 and uses a local
+OpenAI-compatible Chat Completions endpoint at
+`http://127.0.0.1:19191/v1` with model ID `local`. It does not configure
+ChatGPT login or a remote model service. Gateway and model authentication
+are separate.
+
+## Stock runtime comparison
 
 The build verifies the downloaded SQLite 3.55.0 amalgamation and WASI host
 library before unpacking them. It stages the fork's original launcher and
@@ -46,7 +77,22 @@ checks FTS5, two competing writers, rollback, read-only reopen and exact byte
 round trips. The last run loads the built gateway's SQLite initializer in two
 threads and exercises OpenClaw's file lock.
 
-## Startup boundary
+## Private filesystem experiment
+
+The vendored runtime creates a fresh `/edge-private` directory with mode
+`0700` when `EDGE_WASIX_PRIVATE_FS=1` is enabled. Never mount a host
+volume at that path or the guest root. This directory is the only SQLite
+preopen. It holds OpenClaw state and worker temporary files. Thread-shared
+guest permissions apply to ordinary filesystem operations. They cannot
+establish host file permissions or isolate untrusted code in the same guest.
+
+The WASI SQLite VFS lacks shared memory for the WAL index. The private tree
+uses OpenClaw's existing rollback-journal policy, which requires SQLite to
+confirm DELETE mode. The test checks an authorization policy that permits
+a read and rejects writes. A worker with a restricted environment still
+needs to see the same private filesystem.
+
+## Stock Edge.js 0.2.5 limitations
 
 The following command still exits with a Node version error on Edge.js 0.2.5.
 It reports Node 24.13.2. The fork requires 24.16.0 through 24.x or 26.1.0
@@ -74,7 +120,7 @@ SQLite uses the WASI dotfile VFS with rollback journals. Test results on a
 local mounted directory do not establish crash recovery or locking guarantees
 on Edge volumes. This subset supports positional parameters and synchronous
 statements. It lacks WAL, application-defined functions, online backup,
-authorizers and extension loading. In the experimental guest, the preload
+and extension loading. In the experimental guest, the preload
 reports hard links as unsupported because the runtime returns conflicting link
 counts for a descriptor and its paths. This lets fs-safe use its exclusive-create
 path. Only a directory fsync error confirmed by fstat is translated to ENOTSUP.

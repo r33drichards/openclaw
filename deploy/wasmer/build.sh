@@ -32,6 +32,7 @@ done
   -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_TEMP_STORE=3 -DSQLITE_MAX_MMAP_SIZE=0 \
   -DSQLITE_DEFAULT_FOREIGN_KEYS=1 -DSQLITE_DQS=0 -DSQLITE_ENABLE_MATH_FUNCTIONS \
   -Wl,-z,stack-size=1048576 -Wl,--export=malloc -Wl,--export=free "$@" \
+  -I"$tmp/sqlite-amalgamation-3550000" -Wl,--export=set_authorizer sqlite-authorizer.c \
   "$tmp/sqlite-amalgamation-3550000/sqlite3.c" -o dist/wasmer/sqlite.wasm -lm
 
 node --input-type=module - <<'JS'

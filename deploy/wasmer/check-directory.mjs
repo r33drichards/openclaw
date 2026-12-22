@@ -7,9 +7,10 @@ import {
   openSync,
   rmdirSync,
 } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { stateDir } from "./state.mjs";
 
-const directory = mkdtempSync(fileURLToPath(new URL("./state/mode-", import.meta.url)));
+const directory = mkdtempSync(join(stateDir, "mode-"));
 try {
   const fd = openSync(directory, "r");
   try {

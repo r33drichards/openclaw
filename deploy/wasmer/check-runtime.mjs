@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { isMainThread, Worker } from "node:worker_threads";
 import { acquireFileLockSync } from "@openclaw/fs-safe/file-lock";
+import { stateDir } from "./state.mjs";
 
 const dist = new URL("../dist/", import.meta.url);
 const chunks = readdirSync(dist).filter((name) =>
@@ -14,7 +15,7 @@ const { initializeSqliteRuntime } = await import(new URL(chunks[0], dist).href);
 await initializeSqliteRuntime();
 
 if (isMainThread) {
-  const target = fileURLToPath(new URL(`./state/${randomUUID()}`, import.meta.url));
+  const target = join(stateDir, randomUUID());
   const lock = acquireFileLockSync(target, {
     timeoutMs: 500,
     payload: () => ({ pid: process.pid }),

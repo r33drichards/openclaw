@@ -80,6 +80,19 @@ function mockMountCommand(output: string): void {
 }
 
 describe("sqlite WAL maintenance", () => {
+  it("uses verified rollback journals only in the Edge.js WASI private tree", () => {
+    vi.spyOn(process, "versions", "get").mockReturnValue({ ...process.versions, edge: "0.2.5" });
+    vi.spyOn(process, "platform", "get").mockReturnValue("wasi" as NodeJS.Platform);
+    vi.spyOn(fs, "statfsSync").mockReturnValue(statfsFixture(0));
+    const db = createMockDb();
+    configure(db, { databasePath: "/edge-private/state/openclaw.sqlite" }).close();
+    expect(db.prepare).toHaveBeenCalledWith("PRAGMA journal_mode = DELETE;");
+    expect(db.prepare).not.toHaveBeenCalledWith("PRAGMA journal_mode = WAL;");
+    const outside = createMockDb();
+    configure(outside, { databasePath: "/edge-private/../elsewhere/db.sqlite" }).close();
+    expect(outside.prepare).toHaveBeenCalledWith("PRAGMA journal_mode = WAL;");
+  });
+
   it("uses rollback journaling for databases on NFS-backed volumes", () => {
     const tempDir = tempDirs.make("openclaw-sqlite-nfs-");
     const db = createMockDb();

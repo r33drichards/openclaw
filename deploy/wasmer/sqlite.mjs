@@ -1,11 +1,109 @@
 import fs from "node:fs";
-import { fileURLToPath } from "node:url";
 import { WASI } from "@tybys/wasm-util";
+import { privateFs, stateDir } from "./state.mjs";
 
-const root = fileURLToPath(new URL("./state", import.meta.url));
-const wasi = new WASI({ version: "preview1", fs: { ...fs }, preopens: { [root]: root } });
+// Action and result codes from sqlite3.h, matching node:sqlite.
+export const constants = Object.freeze({
+  SQLITE_CHANGESET_OMIT: 0,
+  SQLITE_CHANGESET_REPLACE: 1,
+  SQLITE_CHANGESET_ABORT: 2,
+  SQLITE_CHANGESET_DATA: 1,
+  SQLITE_CHANGESET_NOTFOUND: 2,
+  SQLITE_CHANGESET_CONFLICT: 3,
+  SQLITE_CHANGESET_CONSTRAINT: 4,
+  SQLITE_CHANGESET_FOREIGN_KEY: 5,
+  SQLITE_OK: 0,
+  SQLITE_DENY: 1,
+  SQLITE_IGNORE: 2,
+  SQLITE_CREATE_INDEX: 1,
+  SQLITE_CREATE_TABLE: 2,
+  SQLITE_CREATE_TEMP_INDEX: 3,
+  SQLITE_CREATE_TEMP_TABLE: 4,
+  SQLITE_CREATE_TEMP_TRIGGER: 5,
+  SQLITE_CREATE_TEMP_VIEW: 6,
+  SQLITE_CREATE_TRIGGER: 7,
+  SQLITE_CREATE_VIEW: 8,
+  SQLITE_DELETE: 9,
+  SQLITE_DROP_INDEX: 10,
+  SQLITE_DROP_TABLE: 11,
+  SQLITE_DROP_TEMP_INDEX: 12,
+  SQLITE_DROP_TEMP_TABLE: 13,
+  SQLITE_DROP_TEMP_TRIGGER: 14,
+  SQLITE_DROP_TEMP_VIEW: 15,
+  SQLITE_DROP_TRIGGER: 16,
+  SQLITE_DROP_VIEW: 17,
+  SQLITE_INSERT: 18,
+  SQLITE_PRAGMA: 19,
+  SQLITE_READ: 20,
+  SQLITE_SELECT: 21,
+  SQLITE_TRANSACTION: 22,
+  SQLITE_UPDATE: 23,
+  SQLITE_ATTACH: 24,
+  SQLITE_DETACH: 25,
+  SQLITE_ALTER_TABLE: 26,
+  SQLITE_REINDEX: 27,
+  SQLITE_ANALYZE: 28,
+  SQLITE_CREATE_VTABLE: 29,
+  SQLITE_DROP_VTABLE: 30,
+  SQLITE_FUNCTION: 31,
+  SQLITE_SAVEPOINT: 32,
+  SQLITE_COPY: 0,
+  SQLITE_RECURSIVE: 33,
+});
+
+const wasi = new WASI({ version: "preview1", fs: { ...fs }, preopens: { [stateDir]: stateDir } });
+if (privateFs) {
+  // wasm-util 0.11.2 throws for ENOTSUP instead of returning a WASI errno.
+  // SQLite can handle an unsupported directory sync if it reaches the VFS.
+  const sync = wasi.wasiImport.fd_sync;
+  wasi.wasiImport.fd_sync = (fd) => {
+    try {
+      return sync(fd);
+    } catch (error) {
+      if (error?.code === "ENOTSUP") {
+        return 58; // __WASI_ERRNO_NOTSUP in preview1
+      }
+      throw error;
+    }
+  };
+}
+const authorizers = new Map();
+function authorize(db, action, first, second, database, source) {
+  const policy = authorizers.get(db);
+  if (!policy || Object.hasOwn(policy, "error")) {
+    return constants.SQLITE_DENY;
+  }
+  try {
+    const { callback } = policy;
+    const result = callback(
+      action,
+      string(first),
+      string(second),
+      string(database),
+      string(source),
+    );
+    if (!Number.isInteger(result)) {
+      throw new TypeError("Authorizer callback must return an integer authorization code");
+    }
+    if (
+      result !== constants.SQLITE_OK &&
+      result !== constants.SQLITE_DENY &&
+      result !== constants.SQLITE_IGNORE
+    ) {
+      throw new RangeError("Invalid SQLite authorization code");
+    }
+    return result;
+  } catch (error) {
+    policy.error = error;
+    return constants.SQLITE_DENY;
+  }
+}
+
 const module = new WebAssembly.Module(fs.readFileSync(new URL("./sqlite.wasm", import.meta.url)));
-const instance = new WebAssembly.Instance(module, { wasi_snapshot_preview1: wasi.wasiImport });
+const instance = new WebAssembly.Instance(module, {
+  wasi_snapshot_preview1: wasi.wasiImport,
+  openclaw: { authorize },
+});
 wasi.initialize(instance);
 const api = instance.exports;
 const memory = () => Buffer.from(api.memory.buffer);
@@ -56,6 +154,12 @@ function string(ptr) {
 function check(db, code) {
   if (!code) {
     return;
+  }
+  const policy = authorizers.get(db);
+  if (policy && Object.hasOwn(policy, "error")) {
+    const { error } = policy;
+    delete policy.error;
+    throw error;
   }
   const errstr = string(api.sqlite3_errstr(code));
   const error = new Error(db ? string(api.sqlite3_errmsg(db)) : errstr);
@@ -176,7 +280,22 @@ export class DatabaseSync {
   close() {
     const db = handleOf(this);
     check(db, api.sqlite3_close_v2(db));
+    authorizers.delete(db);
     handles.delete(this);
+  }
+  setAuthorizer(callback) {
+    const db = handleOf(this);
+    if (callback !== null && typeof callback !== "function") {
+      throw Object.assign(new TypeError("Expected a function or null"), {
+        code: "ERR_INVALID_ARG_TYPE",
+      });
+    }
+    check(db, api.set_authorizer(db, callback === null ? 0 : 1));
+    if (callback === null) {
+      authorizers.delete(db);
+    } else {
+      authorizers.set(db, { callback });
+    }
   }
   [Symbol.dispose]() {
     if (this.isOpen) {
