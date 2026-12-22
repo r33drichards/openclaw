@@ -530,6 +530,16 @@ napi_status Environment::EnsureEventLoop(uv_loop_t** loop_out) {
     }
     (void)uv_loop_configure(loop, UV_METRICS_IDLE_TIME);
     loop_ = loop;
+#if defined(__wasi__) && defined(EDGE_EMBEDDED_NAPI_PROVIDER)
+    // uv_async_send is thread-safe, but uv_async_init must happen on the
+    // loop owner, before a parent can request a worker interrupt.
+    if (!EnsureThreadsafeImmediateHandleLocked()) {
+      loop_ = nullptr;
+      (void)uv_loop_close(loop);
+      delete loop;
+      return napi_generic_failure;
+    }
+#endif
   }
   if (loop_out != nullptr) *loop_out = loop_;
   return napi_ok;
@@ -1368,7 +1378,14 @@ napi_status Environment::RequestInterrupt(InterruptCallback callback, void* data
     return napi_generic_failure;
   }
 
+#if defined(__wasi__) && defined(EDGE_EMBEDDED_NAPI_PROVIDER)
+  // The embedded QuickJS provider invokes request_interrupt synchronously
+  // on the calling thread. Only the target loop may enter its handle scopes.
+  // The uv_async_send above already schedules OnThreadsafeImmediate there.
+  return napi_ok;
+#else
   return unofficial_napi_request_interrupt(env_, OnInterruptFromV8, this);
+#endif
 }
 
 size_t Environment::DrainInterrupts() {

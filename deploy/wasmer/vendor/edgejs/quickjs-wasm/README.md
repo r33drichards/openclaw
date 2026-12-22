@@ -6,10 +6,14 @@ into the guest module as the N-API provider.
 ## Build
 
 ```sh
-quickjs-wasm/build.sh
+# From the OpenClaw checkout, with the tools in deploy/wasmer/README.md
+./deploy/wasmer/build-edgejs.sh
+./deploy/wasmer/run-edgejs.sh package
+cd deploy/wasmer/dist-edgejs
 ```
 
-The build uses `build-quickjs-wasix/` and writes:
+The following paths are relative to `deploy/wasmer/dist-edgejs`. The
+default build produces these files.
 
 ```text
 build-quickjs-wasix/edge.wasm
@@ -25,9 +29,8 @@ build-quickjs-wasix/icu/        ICU 78 item files (icudt78l/), mounted at /usr/s
 ```
 
 This keeps about 45 MB of data out of each instance's linear memory
-(wasmer-sdk#547). `quickjs-wasm/wasmer.toml` maps both directories, so
-`wasmer run quickjs-wasm` works as-is. To run the raw module, mount them
-yourself:
+(wasmer-sdk#547). The package maps both directories. Use the following
+mounts to run the raw module.
 
 ```sh
 wasmer run --stack-size 4194304 \
@@ -44,7 +47,7 @@ with a warning. Build with `EDGE_WASIX_EMBED_STATIC_DATA=1` to embed both
 again and get a standalone wasm in `build-quickjs-wasix-embedded/`.
 
 A package `[fs]` entry wins over a `wasmer run --volume` at the same guest
-path, so to point `wasmer run quickjs-wasm` at a different tree, mount it
+path, so to point `wasmer run openclaw-edgejs.webc` at a different tree, mount it
 elsewhere and set `EDGEJS_LIB_DIR` / `EDGE_ICU_DATA` to that guest path.
 
 The build script verifies that the final wasm module does not import N-API
@@ -52,16 +55,15 @@ symbols such as `napi_*`, `node_api_*`, or `unofficial_napi_*`.
 
 ## Run
 
-Use Wasmer 7.4.2 with a 4 MiB host stack. With LLVM on AMD64, Wasmer's default
+The gateway was tested with Wasmer 7.6.0 and an 8 MiB host stack. With LLVM on AMD64, Wasmer's default
 1 MiB stack can run out before QuickJS can raise a catchable JavaScript stack
-overflow. QuickJS's own linear-memory stack guard remains enabled. The Node
-compatibility and framework launchers use 4 MiB by default; `WASMER_STACK_SIZE`
-overrides it. Package annotations cannot set this host limit, so direct Wasmer
+overflow. QuickJS's own linear-memory stack guard remains enabled.
+Package annotations cannot set this host limit, so direct Wasmer
 invocations need the option shown below.
 
 ```sh
-wasmer run --stack-size 4194304 quickjs-wasm -- --version
-wasmer run --stack-size 4194304 quickjs-wasm -- -e "console.log('hello from quickjs')"
+wasmer run --stack-size 8388608 openclaw-edgejs.webc -- --version
+wasmer run --stack-size 8388608 openclaw-edgejs.webc -- -e "console.log('hello from quickjs')"
 ```
 
 The `edge` command remains the default entrypoint. The package also exposes
@@ -79,7 +81,7 @@ experimental guest filesystem with `EDGE_WASIX_PRIVATE_FS=1`.
 
 ```sh
 wasmer run --stack-size 8388608 --env EDGE_WASIX_PRIVATE_FS=1 \
-  --volume "$PWD/quickjs-wasm:/tests" quickjs-wasm -- /tests/test-private-fs.mjs
+  --volume "$PWD/../vendor/edgejs/quickjs-wasm:/tests" openclaw-edgejs.webc -- /tests/test-private-fs.mjs
 ```
 
 Keep the guest root ephemeral. Do not mount a host volume at `/` or

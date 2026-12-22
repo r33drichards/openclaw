@@ -12,8 +12,12 @@ gateway. See [the build and test instructions](../../README.md).
   lexer use the bindings available in Edge.js. The CLI recognizes both
   spellings of the require-module flag. The WASIX build rejects per-thread
   CPU queries locally because its libuv lacks per-thread resource usage.
+  Worker interrupts run on the target loop through libuv. The embedded
+  QuickJS interrupt API would otherwise enter the worker on the requesting
+  thread. A busy worker must yield to process the request.
   [The worker test](quickjs-wasm/test-worker-cpu.mjs) exercises repeated
-  samples during message delivery and checks behavior after termination.
+  CPU and heap samples during message delivery and checks behavior after
+  termination.
 - [Private guest permissions](quickjs-wasm/README.md#ephemeral-guest-permissions)
   are opt-in. The WASIX build wraps libc calls in
   [edge_wasix_private_fs.cc](src/edge_wasix_private_fs.cc). The test
