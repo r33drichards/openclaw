@@ -52,8 +52,10 @@ guest=(wasmer run --stack-size 8388608
   --volume "$build/node-lib:/node-lib" --volume "$build/icu:/usr/share/edge-icu"
   --volume "$app:/app" --env EDGE_WASIX_PRIVATE_FS=1)
 if [[ ${1:-check} == check ]]; then
-  "${guest[@]}" --volume "$PWD/vendor/edgejs/quickjs-wasm:/tests" \
-    "$build/edgejs.wasm" -- /tests/test-private-fs.mjs
+  for test in test-private-fs test-worker-cpu; do
+    "${guest[@]}" --volume "$PWD/vendor/edgejs/quickjs-wasm:/tests" \
+      "$build/edgejs.wasm" -- "/tests/$test.mjs"
+  done
   for test in check-directory check check-workers check-runtime; do
     "${guest[@]}" --env NODE_OPTIONS=--import=/app/wasmer/runtime.mjs \
       "$build/edgejs.wasm" -- "/app/wasmer/$test.mjs"

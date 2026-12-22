@@ -934,9 +934,11 @@ void OnWorkerCompletionAsync(uv_async_t* handle) {
 
     napi_value argv[2] = {nullptr, nullptr};
     size_t argc = 0;
+    // Error callbacks receive only the error. A null N-API handle is not
+    // JavaScript undefined, and QuickJS cannot unwrap it as an argument.
     switch (task->type) {
       case WorkerTaskType::kCpuUsage: {
-        argc = 2;
+        argc = task->success ? 2 : 1;
         argv[0] = task->success ? CreateNull(wrap->env)
                                 : CreateErrorWithCode(wrap->env, task->error_code, task->error_message);
         if (task->success) {
@@ -976,7 +978,7 @@ void OnWorkerCompletionAsync(uv_async_t* handle) {
         break;
       }
       case WorkerTaskType::kStartCpuProfile: {
-        argc = 2;
+        argc = task->success ? 2 : 1;
         argv[0] = task->success ? CreateNull(wrap->env)
                                 : CreateErrorWithCode(wrap->env, task->error_code, task->error_message);
         if (task->success) napi_create_uint32(wrap->env, task->started_profile_id, &argv[1]);
@@ -984,7 +986,7 @@ void OnWorkerCompletionAsync(uv_async_t* handle) {
       }
       case WorkerTaskType::kStopCpuProfile:
       case WorkerTaskType::kStopHeapProfile: {
-        argc = 2;
+        argc = task->success ? 2 : 1;
         argv[0] = task->success ? CreateNull(wrap->env)
                                 : CreateErrorWithCode(wrap->env, task->error_code, task->error_message);
         if (task->success) {
