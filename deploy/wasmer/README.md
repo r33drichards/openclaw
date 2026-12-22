@@ -56,9 +56,14 @@ gateway state. Test it from the repo root with the following command.
 wasmer run --stack-size 8388608 --env EDGE_WASIX_PRIVATE_FS=1 \
   --volume "$PWD/deploy/wasmer/vendor/edgejs/quickjs-wasm:/tests" \
   deploy/wasmer/dist-edgejs/openclaw-edgejs.webc -- /tests/test-private-fs.mjs
+wasmer run --stack-size 8388608 \
+  --volume "$PWD/deploy/wasmer/vendor/edgejs/quickjs-wasm:/tests" \
+  deploy/wasmer/dist-edgejs/openclaw-edgejs.webc -- /tests/test-worker-cpu.mjs
 ```
 
-After the gateway starts listening, run `node deploy/wasmer/verify-gateway.mjs`
+Wait for `http://127.0.0.1:18789/ready` to return HTTP 200. The HTTP listener
+and Control UI can respond minutes before startup finishes.
+Run `node deploy/wasmer/verify-gateway.mjs`
 from the host in another terminal. It compares the served UI module against
 the staged build and uses this checkout's WebSocket client with a temporary
 device identity to list agents. Add `--chat` to request one short reply from

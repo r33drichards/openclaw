@@ -1008,8 +1008,9 @@ void OnWorkerCompletionAsync(uv_async_t* handle) {
       }
     }
 
-    napi_value ignored = nullptr;
-    (void)EdgeMakeCallback(wrap->env, taker, ondone, argc, argv, &ignored);
+    // The taker settles a promise. There is no result to promote out of
+    // the callback's handle scope when the promise schedules more work.
+    (void)EdgeMakeCallback(wrap->env, taker, ondone, argc, argv, nullptr);
   }
 }
 

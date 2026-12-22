@@ -12,6 +12,7 @@ const {
   NumberMAX_SAFE_INTEGER,
   ObjectEntries,
   Promise,
+  PromiseReject,
   PromiseResolve,
   ReflectApply,
   RegExpPrototypeExec,
@@ -573,6 +574,12 @@ class Worker extends EventEmitter {
     }
     if (process.platform === 'sunos') {
       throw new ERR_OPERATION_FAILED('worker.cpuUsage() is not available on SunOS');
+    }
+    // The pinned WASIX libuv returns UV_ENOTSUP for uv_getrusage_thread.
+    // Reject locally instead of interrupting a busy worker for a reading
+    // it cannot produce. Preserve validation and stopped-worker behavior.
+    if (process.platform === 'wasi' && this[kHandle]) {
+      return PromiseReject(new ERR_OPERATION_FAILED('worker.cpuUsage() is unavailable on WASIX'));
     }
     const taker = this[kHandle]?.cpuUsage();
     return new Promise((resolve, reject) => {

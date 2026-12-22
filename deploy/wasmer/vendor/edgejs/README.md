@@ -10,7 +10,10 @@ gateway. See [the build and test instructions](../../README.md).
   See [LICENSE.node](LICENSE.node). Edge-specific code remains in Blob,
   REPL and UTF-8 streaming. Buffer detachment, diagnostics and the CommonJS
   lexer use the bindings available in Edge.js. The CLI recognizes both
-  spellings of the require-module flag.
+  spellings of the require-module flag. The WASIX build rejects per-thread
+  CPU queries locally because its libuv lacks per-thread resource usage.
+  [The worker test](quickjs-wasm/test-worker-cpu.mjs) exercises repeated
+  samples during message delivery and checks behavior after termination.
 - [Private guest permissions](quickjs-wasm/README.md#ephemeral-guest-permissions)
   are opt-in. The WASIX build wraps libc calls in
   [edge_wasix_private_fs.cc](src/edge_wasix_private_fs.cc). The test

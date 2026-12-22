@@ -13,15 +13,21 @@ const worker = new Worker(`
 try {
   const signal = AbortSignal.timeout(15000);
   assert.deepEqual(await once(worker, 'message', { signal }), ['ready']);
-  for (let i = 0; i < 2; i++) {
-    try {
-      const { user, system } = await worker.cpuUsage();
+  assert.throws(() => worker.cpuUsage({ user: -1, system: 0 }), { code: 'ERR_OUT_OF_RANGE' });
+  // Interleave worker replies and samples as the gateway does while
+  // initializing its databases. A single sample can miss handle reuse.
+  for (let i = 0; i < 100; i++) {
+    const reply = once(worker, 'message', { signal });
+    worker.postMessage(i);
+    const sample = worker.cpuUsage();
+    if (process.platform === 'wasi') {
+      await assert.rejects(sample, { code: 'ERR_OPERATION_FAILED' });
+    } else {
+      const { user, system } = await sample;
       assert.ok(Number.isFinite(user) && user >= 0);
       assert.ok(Number.isFinite(system) && system >= 0);
-    } catch (error) {
-      assert.equal(process.platform, 'wasi');
-      assert.equal(error.code, 'ERR_WORKER_OPERATION_FAILED');
     }
+    assert.deepEqual(await reply, [i]);
   }
   const reply = once(worker, 'message', { signal });
   worker.postMessage('still running');
@@ -30,3 +36,4 @@ try {
 } finally {
   await worker.terminate();
 }
+await assert.rejects(worker.cpuUsage(), { code: 'ERR_WORKER_NOT_RUNNING' });
