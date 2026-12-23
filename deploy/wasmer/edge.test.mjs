@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { createFront } from "./edge-front.mjs";
+import { createCheckpointPoll, createFront } from "./edge-front.mjs";
 import { encodeCheckpoint, restoreCheckpoint, openStore } from "./edge-store.mjs";
 
 function directory(t) {
@@ -56,9 +56,63 @@ test("reject a journal in flight or a symlink", (t) => {
   const key = randomBytes(32);
   mkdirSync(join(root, "state"));
   writeFileSync(join(root, "state", "example.sqlite-journal"), "busy");
-  assert.throws(() => encodeCheckpoint(root, key), /transaction/);
+  assert.throws(() => encodeCheckpoint(root, key), { code: "EBUSY" });
   symlinkSync("state", join(root, "agents"));
   assert.throws(() => encodeCheckpoint(root, key), /Symlink/);
+});
+
+test("slow gateway probes cannot interrupt checkpoints or UI access after startup", async () => {
+  const events = [];
+  let ready = false;
+  const poll = createCheckpointPoll({
+    gatewayReady: async () => {
+      events.push("probe");
+      return ready;
+    },
+    checkpoint: async () => events.push("save"),
+    setReady: (value) => events.push(value),
+    lost: () => events.push("lost"),
+  });
+  await poll();
+  ready = true;
+  await Promise.all([poll(), poll()]);
+  ready = false;
+  await poll();
+  assert.deepEqual(events, ["probe", "probe", "save", true, "save"]);
+});
+
+test("a busy rollback journal pauses saves without immediately shutting down the gateway", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  let busy = true;
+  let ready = false;
+  let stops = 0;
+  const poll = createCheckpointPoll({
+    gatewayReady: async () => true,
+    checkpoint: async () => {
+      if (busy) {
+        throw Object.assign(new Error("Active SQLite transaction"), { code: "EBUSY" });
+      }
+    },
+    setReady: (value) => {
+      ready = value;
+    },
+    lost: () => stops++,
+  });
+  for (let i = 0; i < 4; i++) {
+    await poll();
+  }
+  assert.equal(ready, false);
+  assert.equal(stops, 0);
+  busy = false;
+  await poll();
+  assert.equal(ready, true);
+  busy = true;
+  for (let i = 0; i < 11; i++) {
+    await poll();
+  }
+  assert.equal(stops, 0);
+  await poll();
+  assert.equal(stops, 1);
 });
 
 test("owner pairing requires a separate one-time key and a saved checkpoint", async (t) => {

@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import JSON5 from "json5";
 import { chatgptConfig } from "./chatgpt.mjs";
-import { createFront } from "./edge-front.mjs";
+import { createCheckpointPoll, createFront } from "./edge-front.mjs";
 import { openStore } from "./edge-store.mjs";
 import { stateDir, privateFs } from "./state.mjs";
 
@@ -104,39 +104,25 @@ async function launch() {
       writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
     }
   }
-  let checking = false;
-  let failures = 0;
-  let serving = false;
-  async function poll() {
-    if (checking) {
-      return;
-    }
-    checking = true;
-    try {
-      const res = await fetch("http://127.0.0.1:" + port + "/ready", {
-        signal: AbortSignal.timeout(5000),
-      }).catch(() => null);
-      await res?.arrayBuffer();
-      if (!res?.ok) {
-        setReady(false);
-        return;
+  const poll = createCheckpointPoll({
+    async gatewayReady() {
+      try {
+        const res = await fetch("http://127.0.0.1:" + port + "/ready", {
+          signal: AbortSignal.timeout(30000),
+        });
+        await res.arrayBuffer();
+        return res.ok;
+      } catch {
+        return false;
       }
-      await store.checkpoint();
-      if (!serving) {
-        console.log("Edge gateway ready with storage");
-      }
-      setReady(true);
-      serving = true;
-      failures = 0;
-    } catch {
-      if (++failures >= 3) {
-        lost();
-      }
-      console.warn("Checkpoint deferred");
-    } finally {
-      checking = false;
-    }
-  }
+    },
+    checkpoint: () => store.checkpoint(),
+    setReady(value) {
+      console.log("Edge gateway ready with storage");
+      setReady(value);
+    },
+    lost,
+  });
   setInterval(() => void poll(), 5000).unref();
   process.argv = [
     process.execPath,

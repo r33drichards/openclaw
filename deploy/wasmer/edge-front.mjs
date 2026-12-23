@@ -9,6 +9,43 @@ const digest = (value) => createHash("sha256").update(value).digest();
 const retry = "setTimeout(() => location.reload(), 5000)";
 const retryHash = digest(retry).toString("base64");
 
+// The listener and gateway share a process. Wait for the loopback gateway
+// once on startup. Later event loop stalls must not disable UI assets or
+// suspend persistence while the browser has an active WebSocket.
+export function createCheckpointPoll({ gatewayReady, checkpoint, setReady, lost }) {
+  let checking = false;
+  let serving = false;
+  let failures = 0;
+  return async function poll() {
+    if (checking) {
+      return;
+    }
+    checking = true;
+    try {
+      if (!serving && !(await gatewayReady())) {
+        return;
+      }
+      await checkpoint();
+      failures = 0;
+      if (!serving) {
+        setReady(true);
+        serving = true;
+      }
+    } catch (error) {
+      // The writer can create or unlink a rollback journal during the scan.
+      // Allow up to twelve polls for a busy writer. Actual connection loss
+      // is handled immediately by the PostgreSQL client's onLost callback.
+      const busy = error?.code === "EBUSY" || error?.code === "ENOENT";
+      if (++failures >= (busy ? 12 : 3)) {
+        lost();
+      }
+      console.warn(busy ? "Checkpoint deferred during write" : "Checkpoint failed");
+    } finally {
+      checking = false;
+    }
+  };
+}
+
 export async function issueOwnerLink(origin) {
   const dir = new URL("../dist/", import.meta.url);
   const files = readdirSync(dir).filter((file) => /^control-ui-handoff-[\w-]+\.mjs$/.test(file));

@@ -53,7 +53,7 @@ function collect(root) {
       throw new Error("Unsupported private state file");
     }
     if (/\.(?:sqlite|db)-(?:wal|shm|journal)$/u.test(path)) {
-      throw new Error("Active SQLite transaction");
+      throw Object.assign(new Error("Active SQLite transaction"), { code: "EBUSY" });
     }
     if (/\.lock(?:\.json)?$|\.tmp$/u.test(path)) {
       return;
@@ -80,7 +80,7 @@ export function encodeCheckpoint(root, key, previous) {
   // Reader and writer threads share this guest. Reject a torn traversal
   // instead of publishing a mixture of before/after database pages.
   if (!collect(root).equals(bytes)) {
-    throw new Error("Private state changed while checkpointing");
+    throw Object.assign(new Error("Private state changed while checkpointing"), { code: "EBUSY" });
   }
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);

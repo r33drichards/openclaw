@@ -6,6 +6,9 @@ WebSocket requests to the loopback gateway once OpenClaw reports ready and
 the first PostgreSQL checkpoint completes. Cold starts can take several
 minutes. The listener returns 503 with `Retry-After` while starting.
 Browser navigations to the configured origin retry every five seconds.
+After startup, `/ready` reports that the gateway passed its initial readiness
+check and obtained storage. Use an authenticated WebSocket request to
+check that the gateway is still responsive.
 
 This target is experimental and designed for one trusted operator. It
 runs QuickJS with the vendored Node 24.24.0 JS library and adapted Edge.js
@@ -123,5 +126,7 @@ reconnect with the same browser and verify chat history and a second reply.
   and logs are excluded. The limit is 32 MiB of input and 4,096 files.
 - This is periodic recovery. An abrupt shutdown may lose recent changes,
   including a token refresh. Busy files can delay a checkpoint. Check
-  `saved_at` after an important change. Keep independent database backups
+  `saved_at` after an important change. The gateway stops after twelve
+  consecutive busy checkpoint attempts or three other checkpoint failures.
+  Keep independent database backups
   and the matching state key. Test recovery before relying on the service.
