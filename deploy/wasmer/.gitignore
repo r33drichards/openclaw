@@ -4,3 +4,4 @@
 /vendor/*
 !/vendor/edgejs/
 !/vendor/edgejs/**
+/dist-edge/

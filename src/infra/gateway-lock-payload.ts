@@ -20,6 +20,7 @@ export const GatewayProcessNamespaceSchema = z.discriminatedUnion("platform", [
   uuidBoot.extend({ host, platform: z.literal("darwin") }),
   windowsBoot.extend({ host, identity: windowsBoot.shape.identity.optional() }),
   freebsdBoot.extend({ host }),
+  uuidBoot.extend({ host, platform: z.literal("wasi") }),
 ]);
 type ProcessNamespace = z.infer<typeof GatewayProcessNamespaceSchema>;
 let processNamespace: { platform: NodeJS.Platform; value: ProcessNamespace | null } | undefined;
@@ -33,6 +34,17 @@ export function readGatewayLockProcessNamespace(): ProcessNamespace | null {
     return processNamespace.value;
   }
   try {
+    // The WASIX guest has no /proc. A fresh private root is shared by the
+    // gateway's worker threads but is never restored from a checkpoint.
+    if (String(process.platform) === "wasi" && process.versions.edge) {
+      const value = GatewayProcessNamespaceSchema.parse({
+        host: os.hostname(),
+        platform: "wasi",
+        identity: fs.readFileSync("/edge-private/wasix-boot-id", "utf8"),
+      });
+      processNamespace = { platform: process.platform, value };
+      return value;
+    }
     const boot =
       process.platform === "win32"
         ? { platform: "win32" as const }
@@ -141,6 +153,9 @@ export function classifyGatewayOwnerProcessNamespace(
   }
   if (owner.platform !== current.platform) {
     return "unknown";
+  }
+  if (owner.platform === "wasi") {
+    return owner.host === current.host && owner.identity === current.identity ? "same" : "unknown";
   }
   if (
     options.readGatewayHeartbeat &&

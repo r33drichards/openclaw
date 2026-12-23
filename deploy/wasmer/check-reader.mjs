@@ -1,6 +1,6 @@
 // Exercise the built reader's IPC protocol with a private, synthetic database.
 import assert from "node:assert/strict";
-import childProcess from "node:child_process";
+import childProcess, { fork } from "node:child_process";
 import { once } from "node:events";
 import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -59,5 +59,46 @@ try {
 } finally {
   if (reader.connected) {
     reader.kill();
+  }
+}
+
+// Startup preloads a separate schema-inspection child. A future schema
+// must still be rejected after crossing the WASIX worker IPC boundary.
+const future = new DatabaseSync(path);
+future.exec("PRAGMA user_version = 999999");
+future.close();
+const inspector = fork(
+  new URL("file:///app/dist/state/openclaw-agent-schema-inspection.worker.js"),
+  ["--preload-state-schema"],
+  { env: {}, execArgv: [], serialization: "advanced", stdio: ["ignore", "ignore", "pipe", "ipc"] },
+);
+try {
+  const inspectionSignal = AbortSignal.timeout(60000);
+  const pending = once(inspector, "message", { signal: inspectionSignal });
+  inspector.send({
+    type: "inspect-state",
+    requestId: 1,
+    input: {
+      pathname: path,
+      supportedVersion: 1,
+      purpose: "runtime",
+      scope: "state",
+      requireStartupMigrationReadiness: true,
+    },
+  });
+  const [reply] = await pending;
+  assert.equal(reply.requestId, 1);
+  assert.equal(reply.ok, true, reply.error?.message);
+  assert.deepEqual(reply.stateInspection.inspectionErrors, []);
+  assert.deepEqual(reply.stateInspection.schemas.incompatible, [
+    { kind: "state", path, foundVersion: 999999, supportedVersion: 1 },
+  ]);
+  const closed = once(inspector, "close", { signal: inspectionSignal });
+  inspector.send({ type: "close" });
+  assert.equal((await closed)[0], 0);
+  console.log("Private SQLite startup schema inspection and shutdown passed");
+} finally {
+  if (inspector.connected) {
+    inspector.kill("SIGKILL");
   }
 }

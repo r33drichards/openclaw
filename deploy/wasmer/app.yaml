@@ -1,0 +1,19 @@
+kind: wasmer.io/App.v0
+name: openclaw-ws-42c1683215
+owner: r33drichards
+package: .
+env:
+  PORT: "8080"
+  OPENCLAW_EDGE_ORIGIN: "https://openclaw-ws-42c1683215.wasmer.app"
+redirect:
+  force_https: true
+locality:
+  regions:
+    - fr-roub1
+capabilities:
+  database:
+    engine: postgres
+  memory:
+    limit: "2GiB"
+  cdn_cache:
+    enabled: false

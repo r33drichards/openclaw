@@ -1,9 +1,10 @@
-# OpenClaw runtime experiments on Wasmer
+# OpenClaw on Wasmer
 
-This builds a synchronous SQLite adapter for the Node gateway in this checkout.
-The [Rust chat demo](../../crates/openclaw-gateway-wasix) runs separately.
-Treat this directory as a local compatibility test. Keep live credentials and
-existing OpenClaw state out of the guest.
+The [Edge deployment guide](EDGE.md) covers the full gateway, Control UI,
+PostgreSQL checkpoints and [ChatGPT sign-in](chatgpt.md). The instructions
+below build the same guest runtime and run a local model test. Use only test
+credentials with that target. The [Rust demo](../../crates/openclaw-gateway-wasix)
+is a separate program.
 
 ## Build and run on Linux
 
@@ -142,16 +143,16 @@ The gateway sets `EDGE_WASIX_PRIVATE_FS=child` for subprocesses. Unlike
 worker threads, those processes have separate handle tables. They start with
 empty permission records and cannot use the parent's private files through
 the wrapped filesystem calls. The gateway preload launches the bundled
-read-only SQLite session in a worker thread. It only intercepts the specific
-reader entry point and IPC arguments. The original reader checks file
-identity and handles the read requests. Other subprocesses still have
-separate permission records. Some background jobs that depend on detecting
-the OS process namespace cannot verify gateway ownership on WASIX. The
-update watcher reported that error during testing. A separate snapshot
-cleanup process also failed to access the private cache directory.
+read-only SQLite session and schema inspector as worker threads. It only
+intercepts the specific reader entry points and IPC arguments. The original
+readers check file identity, validate schemas and handle read requests. Other subprocesses still have
+separate permission records. The packaged gateway leaves host updates to the
+deployment and skips recovery of abandoned temporary SQLite snapshots
+because each guest starts with an empty temporary directory.
 
-The bundled Node JS library meets the launcher's minimum version but is
-below its recommended security patch level. Keep the service on loopback.
+This fork includes the Node 24.24.0 JS library, QuickJS and adapted Edge.js
+bindings. Native APIs, dependencies and security updates differ from Node.
+Keep the local test target on loopback.
 
 The WASI SQLite VFS lacks shared memory for the WAL index. The private tree
 uses OpenClaw's existing rollback-journal policy, which requires SQLite to
@@ -195,15 +196,9 @@ path. Only a directory fsync error confirmed by fstat is translated to ENOTSUP.
 
 ## PostgreSQL
 
-[Wasmer managed PostgreSQL](https://docs.wasmer.io/edge/learn/databases) is
-a possible backend for the five [configurable store families](../../docs/gateway/postgresql.md).
-The fork has no MySQL engine. Each PostgreSQL store still has a local SQLite
-anchor identifying its server schema. Local SQLite safety journals and a
-single gateway owner are also required. Keep those files with their database
-when restoring or migrating an installation.
-
-The native gateway passed a local PostgreSQL 17 startup test and the repository's
-WebSocket session usage test. Before provisioning on Edge, verify PostgreSQL
-version, permissions, extensions, connection budget, TLS trust and persistent
-storage for that gateway. The Wasmer database environment variables would need
-to be mapped to a connection string through the gateway's secret configuration.
+The Edge launcher stores an encrypted checkpoint of the SQLite files and
+related private state in [Wasmer managed PostgreSQL](https://docs.wasmer.io/edge/learn/databases).
+This preserves the local SQLite anchors, journal policy and owner identity
+together. The [five configurable PostgreSQL stores](../../docs/gateway/postgresql.md)
+remain a separate option. Switching only those stores would leave local
+SQLite and owner files behind. See [recovery and limits](EDGE.md#recovery-and-limits).

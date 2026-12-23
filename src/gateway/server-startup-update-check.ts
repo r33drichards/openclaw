@@ -22,6 +22,7 @@ import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
 import { startUpdateRunWatcher, wakeUpdateRunWatcher } from "./update-run-watcher.js";
+import { isPackagedWasixGateway } from "./wasix-runtime.js";
 
 export function createDeferredGatewayUpdateCheck(params: {
   scheduler: GatewayScheduler;
@@ -114,7 +115,7 @@ export function createDeferredGatewayUpdateCheck(params: {
   };
 
   const start = () => {
-    if (started || stopped) {
+    if (started || stopped || isPackagedWasixGateway()) {
       return;
     }
     started = true;

@@ -73,6 +73,7 @@ import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-ag
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 import { sweepUnreachableSessionYields } from "./session-yield-sweep.js";
 import { checkGatewayInstallationReplacement } from "./stale-install.js";
+import { isPackagedWasixGateway } from "./wasix-runtime.js";
 
 const DELIVERY_QUEUE_MEDIA_GC_INTERVAL_MS = 60 * 60_000;
 const MEDIA_CLEANUP_STARTUP_DELAY_MS = 130_000;
@@ -529,6 +530,11 @@ export function startGatewayMaintenanceTimers(params: {
   });
 
   scheduleMedia("sqlite-snapshots", async () => {
+    // The WASIX staging directory is private to a single process and is
+    // discarded with it. A later instance never inherits abandoned copies.
+    if (isPackagedWasixGateway()) {
+      return;
+    }
     try {
       const result = await reclaimAbandonedSqliteSnapshots(mediaScheduler.signal);
       if (result.removed || result.skipped) {

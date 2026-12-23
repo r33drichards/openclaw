@@ -56,7 +56,7 @@ if [[ ! -f "$runtime" || "$build/edgejs.wasm" -nt "$runtime" || "$build/node-lib
 fi
 guest=(wasmer run --stack-size 8388608 --volume "$app:/app" --env EDGE_WASIX_PRIVATE_FS=1)
 if [[ ${1:-check} == check ]]; then
-  for test in test-private-fs test-worker-cpu; do
+  for test in test-private-fs test-worker-cpu test-node-compat; do
     "${guest[@]}" --volume "$PWD/vendor/edgejs/quickjs-wasm:/tests" \
       "$runtime" -- "/tests/$test.mjs"
   done

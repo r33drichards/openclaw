@@ -2,9 +2,11 @@
 // read-only policy, result framing, cleanup and error handling.
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
 import { Worker, parentPort, workerData } from "node:worker_threads";
 
 const entry = "/app/dist/infra/sqlite-readonly-location.worker.js";
+const schemaEntry = "/app/dist/state/openclaw-agent-schema-inspection.worker.js";
 const childArg = "--openclaw-sqlite-readonly-child";
 const readyArg = "--openclaw-sqlite-readonly-ready";
 
@@ -24,14 +26,14 @@ function send(port, value, callback) {
   return true;
 }
 
-function startReader(env) {
+function startReader(env, schemaArgs) {
   const child = new EventEmitter();
   const worker = new Worker(new URL(import.meta.url), {
     execArgv: [],
     env,
     stdout: true,
     stderr: true,
-    workerData: { openclawWasixReader: true },
+    workerData: { openclawWasixReader: true, schemaArgs },
   });
   child.stdout = worker.stdout;
   child.stderr = worker.stderr;
@@ -63,6 +65,25 @@ function startReader(env) {
 }
 
 export function installReaderTransport() {
+  // Schema preflight forks a separate reader. Give it the same exclusive
+  // guest filesystem and SQLite adapter as the IPC reader below.
+  const fork = childProcess.fork;
+  childProcess.fork = function (...params) {
+    const [modulePath, args, options] = params;
+    if (
+      (modulePath === schemaEntry || modulePath?.href === "file://" + schemaEntry) &&
+      Array.isArray(args) &&
+      (!args.length || (args.length === 1 && args[0] === "--preload-state-schema")) &&
+      options?.serialization === "advanced" &&
+      options.stdio?.[3] === "ipc" &&
+      !options.shell &&
+      !options.execPath &&
+      !options.execArgv?.length
+    ) {
+      return startReader(options.env, args);
+    }
+    return Reflect.apply(fork, this, params);
+  };
   const spawn = childProcess.spawn;
   childProcess.spawn = function (...params) {
     const [executable, args, options] = params;
@@ -83,17 +104,21 @@ export function installReaderTransport() {
     }
     return Reflect.apply(spawn, this, params);
   };
+  syncBuiltinESMExports();
 }
 
 if (parentPort && workerData?.openclawWasixReader === true) {
   await import("./runtime.mjs");
-  process.argv = [process.execPath, entry, childArg, "session", readyArg];
+  const schema = Array.isArray(workerData.schemaArgs);
+  process.argv = schema
+    ? [process.execPath, schemaEntry, ...workerData.schemaArgs]
+    : [process.execPath, entry, childArg, "session", readyArg];
   process.connected = true;
   process.send = (value, callback) => send(parentPort, value, callback);
   process.disconnect = () => {
     process.connected = false;
     parentPort.close();
   };
-  await import(entry);
+  await import(schema ? schemaEntry : entry);
   parentPort.on("message", (value) => process.emit("message", value));
 }

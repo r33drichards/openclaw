@@ -16,6 +16,7 @@ import * as machineIdentity from "./current-machine-identity.js";
 import { mockLinuxNamespace } from "./gateway-lock-namespace.test-support.js";
 import {
   GATEWAY_OWNER_HEARTBEAT_STALE_MS,
+  classifyGatewayOwnerProcessNamespace,
   parseGatewayLockPayload,
   readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
@@ -102,6 +103,34 @@ describe("gateway lock namespaces", () => {
     vi.unstubAllGlobals();
   });
   afterEach(restoreTimersAndMocks);
+
+  it("recognizes only workers from the same private WASIX guest", () => {
+    const identity = "d1f3bfa9-73b7-45a0-abb9-3d6109404cdf";
+    const platform = vi
+      .spyOn(process, "platform", "get")
+      .mockReturnValue("wasi" as NodeJS.Platform);
+    const versions = Object.getOwnPropertyDescriptor(process.versions, "edge");
+    Object.defineProperty(process.versions, "edge", { configurable: true, value: "test" });
+    try {
+      const read = vi.spyOn(fsSync, "readFileSync").mockReturnValueOnce(identity);
+      const owner = readGatewayLockProcessNamespace();
+      expect(read).toHaveBeenCalledWith("/edge-private/wasix-boot-id", "utf8");
+      expect(owner).toEqual({ host: os.hostname(), platform: "wasi", identity });
+      expect(classifyGatewayOwnerProcessNamespace(owner)).toBe("same");
+      expect(
+        classifyGatewayOwnerProcessNamespace({ ...owner, identity: "f" + identity.slice(1) }),
+      ).toBe("unknown");
+      expect(classifyGatewayOwnerProcessNamespace({ ...owner, identity: "" })).toBe("unknown");
+    } finally {
+      platform.mockRestore();
+      if (versions) {
+        Object.defineProperty(process.versions, "edge", versions);
+      } else {
+        Reflect.deleteProperty(process.versions, "edge");
+      }
+      readGatewayLockProcessNamespace();
+    }
+  });
 
   it.each(["discovered", "unavailable", "inherited"] as const)(
     "observes the Darwin machine once and carries its %s fact",

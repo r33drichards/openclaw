@@ -1,0 +1,34 @@
+[package]
+entrypoint = "gateway"
+
+[[module]]
+name = "edge"
+source = "./edgejs.wasm"
+abi = "wasi"
+
+[[command]]
+name = "gateway"
+module = "edge"
+runner = "wasi"
+
+[command.annotations.wasi]
+main-args = ["/app/wasmer/edge.mjs"]
+env = ["OPENCLAW_WASMER_EDGE=1", "EDGE_WASIX_PRIVATE_FS=1", "NODE_OPTIONS=--import=/app/wasmer/gateway.mjs", "NODE_DISABLE_COMPILE_CACHE=1", "OPENCLAW_NO_RESPAWN=1", "HOME=/edge-private", "OPENCLAW_HOME=/edge-private", "OPENCLAW_STATE_DIR=/edge-private"]
+
+[[command]]
+name = "edge"
+module = "edge"
+runner = "wasi"
+
+[[command]]
+name = "node"
+module = "edge"
+runner = "wasi"
+
+[fs]
+"/app" = "./app"
+"/etc" = "./etc"
+"/node-lib" = "./node-lib"
+"/usr/local/ssl" = "./ssl-certs"
+"/usr/share/edge-icu" = "./icu"
+"/usr/share/licenses/openclaw-edgejs" = "./licenses"

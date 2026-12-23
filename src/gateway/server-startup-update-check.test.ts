@@ -12,6 +12,7 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDeferredGatewayUpdateCheck } from "./server-startup-update-check.js";
+import * as wasix from "./wasix-runtime.js";
 
 const mocks = vi.hoisted(() => ({
   createGatewayUpdateCheck:
@@ -103,6 +104,15 @@ async function startUpdateCheck(overrides: Partial<UpdateCheckStartupParams> = {
 async function waitForGatewayTestState(assertion: () => void | Promise<void>) {
   await vi.waitFor(assertion, { interval: 1 });
 }
+
+it("leaves host updates to the immutable Wasmer package deployment", async () => {
+  vi.spyOn(wasix, "isPackagedWasixGateway").mockReturnValue(true);
+  const owner = await startUpdateCheck();
+  await nextTurn();
+  expect(mocks.startUpdateRunWatcher).not.toHaveBeenCalled();
+  expect(mocks.createGatewayUpdateCheck).not.toHaveBeenCalled();
+  await owner.stop();
+});
 
 it("owns RPC update work when autonomous checks never start", async () => {
   const owner = await startUpdateCheck({}, false);
