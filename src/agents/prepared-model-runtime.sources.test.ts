@@ -36,6 +36,7 @@ import {
   encodePluginModelCatalogRelativePath,
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
 } from "./plugin-model-catalog.js";
+import { loadPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeAgentFacts } from "./prepared-model-runtime.catalog-contract.js";
 import { prepareModelCatalogPublication } from "./prepared-model-runtime.catalog-publication.js";
 import * as runtimeFacts from "./prepared-model-runtime.facts.js";
@@ -60,6 +61,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   resetModelsJsonReadyCacheForTest();
 });
 const providerId = "prepared-source-fixture";
@@ -501,6 +503,55 @@ describe("prepared catalog source composition", () => {
       },
     );
   });
+
+  it.each([
+    { platform: "wasi", edge: "0.2.5", discovery: false },
+    { platform: "wasi", edge: undefined, discovery: true },
+    { platform: "linux", edge: "0.2.5", discovery: true },
+  ])(
+    "keeps configured models and OAuth with discovery=$discovery on $platform (Edge.js $edge)",
+    async ({ platform, edge, discovery }) => {
+      const { facts, generation } = fixture("replace");
+      const catalog = (await prepareBatch({ facts, generation })).catalogs.get(facts.input)!;
+      const auth = { authStore: facts.authStore, authModes: { [providerId]: "oauth" as const } };
+      const loadAuth = vi.fn(async () => auth);
+      vi.stubGlobal(
+        "process",
+        Object.create(process, {
+          platform: { value: platform },
+          versions: { value: { ...process.versions, edge } },
+        }),
+      );
+      const snapshot = createPreparedModelRuntimeSnapshot(undefined, facts, generation, catalog, {
+        initialAuth: { ...auth, providerAuthLabels: new Map() },
+        readUsage: (store) => store,
+        isCurrent: () => true,
+        withRefreshStatus: (value) => value,
+        readFullModelCatalog: () => catalog.modelCatalog,
+        readPublishedModels: () => undefined,
+        recheckNativeLogin: () => {},
+        refreshExpiredModelCatalog: () => {},
+        loadFullModelCatalog: async () => catalog.modelCatalog,
+        loadNativeModelCatalog: async () => catalog.modelCatalog,
+        loadAuth,
+      });
+
+      expect(snapshot.modelCatalog.entries.map((entry) => entry.id)).toContain("configured-only");
+      expect(snapshot.readFullModelCatalog?.()).toBe(catalog.modelCatalog);
+      for (const method of [
+        "recheckNativeLogin",
+        "refreshExpiredModelCatalog",
+        "loadFullModelCatalog",
+        "loadNativeModelCatalog",
+      ]) {
+        expect(Object.hasOwn(snapshot, method), method).toBe(discovery);
+      }
+      await expect(
+        loadPreparedModelRuntimeAuth(snapshot, { providerIds: [providerId] }),
+      ).resolves.toEqual(auth);
+      expect(loadAuth).toHaveBeenCalledTimes(discovery ? 1 : 0);
+    },
+  );
 
   it("does not restore noncurrent runtime fallbacks after replace publication", async () => {
     const { facts, generation, modelsJsonContents } = fixture("replace");

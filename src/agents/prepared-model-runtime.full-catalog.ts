@@ -388,6 +388,10 @@ export function createPreparedModelRuntimeSnapshot(
     metadataSnapshot: pluginMetadataSnapshot,
     pluginRegistry,
   });
+  // The WASIX guest cannot supervise the native process groups required by
+  // the discovery worker. Keep the configured catalog and auth snapshot,
+  // without advertising optional operations that would restart that worker.
+  const canDiscover = !(String(process.platform) === "wasi" && process.versions.edge);
   const snapshot: PreparedModelRuntimeSnapshot = Object.freeze({
     catalogOwner,
     ...(input.agentId ? { agentId: input.agentId } : {}),
@@ -418,11 +422,15 @@ export function createPreparedModelRuntimeSnapshot(
     modelCatalog: catalogAccess.withRefreshStatus(modelCatalog),
     readFullModelCatalog: catalogAccess.readFullModelCatalog,
     readPendingScopedNativeRefresh: catalogAccess.readPendingScopedNativeRefresh,
-    recheckNativeLogin: catalogAccess.recheckNativeLogin,
-    refreshExpiredModelCatalog: catalogAccess.refreshExpiredModelCatalog,
     readPublishedModels: catalogAccess.readPublishedModels,
-    loadFullModelCatalog: catalogAccess.loadFullModelCatalog,
-    loadNativeModelCatalog: catalogAccess.loadNativeModelCatalog,
+    ...(canDiscover
+      ? {
+          recheckNativeLogin: catalogAccess.recheckNativeLogin,
+          refreshExpiredModelCatalog: catalogAccess.refreshExpiredModelCatalog,
+          loadFullModelCatalog: catalogAccess.loadFullModelCatalog,
+          loadNativeModelCatalog: catalogAccess.loadNativeModelCatalog,
+        }
+      : {}),
     configuredRuntimeModels,
     fallbackRateLimitModels,
     configuredModelAliases: prepareConfiguredModelAliases(
@@ -449,7 +457,7 @@ export function createPreparedModelRuntimeSnapshot(
     labels: catalogAccess.initialAuth.providerAuthLabels,
     store: catalogAccess.initialAuth.authStore,
     readUsage: catalogAccess.readUsage,
-    load: catalogAccess.loadAuth,
+    ...(canDiscover ? { load: catalogAccess.loadAuth } : {}),
     materializations: Object.freeze([...getPreparedRuntimeAuthMaterializations(input.agentDir)]),
   });
   return snapshot;

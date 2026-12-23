@@ -16,6 +16,12 @@ bindings. The default agent uses the embedded OpenClaw runtime, minimal
 tools and the OpenAI provider. Discovery, channel startup, cron and host
 self-updates are disabled. Keep untrusted plugins out of this guest.
 
+The Models panel uses configured and bundled models. On Edge.js under
+WASIX, refreshing the panel skips native provider discovery because the
+guest cannot supervise that worker. Add the account through the panel
+and choose a model available to it. If the account list remains stale,
+wait for a successful checkpoint before restarting the gateway.
+
 ## Local test results
 
 On Linux with Wasmer 7.6, a fresh gateway took about five minutes to
