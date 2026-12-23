@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -33,14 +33,32 @@ assert.match(readFileSync("/app/dist/control-ui/index.html", "utf8"), /<openclaw
 const db = new DatabaseSync("/edge-private/probe.sqlite");
 assert.equal(db.prepare("SELECT 42 AS x").get().x, 42);
 db.close();
+const setup = "/app/dist/extensions/codex/.setup";
+const options = readdirSync(setup).filter((name) => /^config-options-[\w-]+\.mjs$/u.test(name));
+assert.equal(options.length, 1, "Missing unique Codex catalog options module");
+// Install the gateway's real plugin SDK resolver before loading setup code.
+// Standalone Node resolution cannot cross the extension package boundary.
+const loaders = readdirSync("/app/dist").filter((name) =>
+  /^plugin-module-loader-cache-[\w-]+\.mjs$/u.test(name),
+);
+assert.equal(loaders.length, 1, "Missing unique plugin loader");
+const moduleUrl = "file:///app/dist/" + loaders[0];
+const installResolver = Object.values(await import(moduleUrl)).find(
+  (fn) => fn?.name === "installOpenClawPluginSdkNativeResolver",
+);
+assert.equal(typeof installResolver, "function");
+const pluginModulePath = setup + "/" + options[0];
+installResolver({ argv1: "/app/openclaw.mjs", moduleUrl, pluginModulePath });
 for (const specifier of [
   "pg",
   "openai",
+  "smol-toml",
   "@openclaw/ai",
   "undici",
   "ws",
   "/app/dist/extensions/openai/openai-chatgpt-device-code.js",
   "/app/dist/extensions/openai/index.js",
+  pluginModulePath,
 ]) {
   const path = require.resolve(specifier);
   assert.ok(path.startsWith("/app/"));

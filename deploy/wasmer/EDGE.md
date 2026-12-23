@@ -16,6 +16,18 @@ bindings. The default agent uses the embedded OpenClaw runtime, minimal
 tools and the OpenAI provider. Discovery, channel startup, cron and host
 self-updates are disabled. Keep untrusted plugins out of this guest.
 
+## Local test results
+
+On Linux with Wasmer 7.6, a fresh gateway took about five minutes to
+start. A separate guest restoring a PostgreSQL checkpoint took about seven
+minutes. The host Wasmer process peaked near 2.7 GiB of resident memory
+during a two-turn chat with a separate local model server. Host resident
+memory includes the mounted package and runtime. Verify the Edge memory
+limit and cold start behavior on a staged version before activation.
+Some optional requests, including GitHub publication options, timed out
+under load. The browser automation and canvas skills require symlinks
+that this guest cannot create.
+
 ## Build and inspect
 
 Follow the [Linux build instructions](README.md) through

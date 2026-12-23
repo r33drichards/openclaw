@@ -71,7 +71,9 @@ function findPackage(from, name) {
 function stageDependencies() {
   const pending = [{ from: source, to: app }];
   const installed = new Map();
-  for (const name of ["openai", "memory-core", "deep-research"]) {
+  // The Models panel imports Codex setup metadata even when the agent
+  // runs in OpenClaw. It needs the config parser, not a native CLI binary.
+  for (const name of ["openai", "memory-core", "deep-research", "codex"]) {
     pending.push({
       from: join(source, "extensions", name),
       to: join(app, "dist/extensions", name),
