@@ -26,6 +26,7 @@ const {
 } = require('internal/util/types');
 
 const {
+  validateArray,
   validateBuffer,
   validateInt32,
   validateObject,
@@ -133,6 +134,7 @@ function configSecureContext(context, options = kEmptyObject, name = 'options') 
     allowPartialTrustChain,
     ca,
     cert,
+    certificateCompression,
     ciphers = getDefaultCiphers(),
     clientCertEngine,
     crl,
@@ -178,7 +180,10 @@ function configSecureContext(context, options = kEmptyObject, name = 'options') 
   // NOTE(@jasnell): ca, cert, and key are permitted to be falsy, so do not
   // change the checks to !== undefined checks.
   if (ca) {
-    addCACerts(context, ArrayIsArray(ca) ? ca : [ca], `${name}.ca`);
+    const certs = ArrayIsArray(ca) ? ca : [ca];
+    addCACerts(context, certs, `${name}.ca`);
+    // An explicit empty list still replaces the default CA list.
+    if (certs.length === 0) context.useOwnCA();
   } else {
     context.addRootCerts();
   }
@@ -207,6 +212,40 @@ function configSecureContext(context, options = kEmptyObject, name = 'options') 
       }
     } else {
       setKey(context, key, passphrase, name);
+    }
+  }
+
+  if (certificateCompression != null) {
+    validateArray(certificateCompression, `${name}.certificateCompression`);
+
+    if (certificateCompression.length > 0) {
+      // Pack length + algorithm IDs into a single Uint32 for a cheap
+      // JS->C++ crossing. Layout:
+      //   bits  0-7 : length (1..3)
+      //   bits  8-15: alg id at position 0
+      //   bits 16-23: alg id at position 1
+      //   bits 24-31: alg id at position 2
+      // IDs match OpenSSL's TLSEXT_comp_cert_zlib (1), _brotli (2), _zstd (3)
+      if (certificateCompression.length > 3) {
+        throw new ERR_INVALID_ARG_VALUE(
+          `${name}.certificateCompression`, certificateCompression,
+          'can specify at most 3 algorithms');
+      }
+      let packed = certificateCompression.length;
+      for (let i = 0; i < certificateCompression.length; i++) {
+        const algoName = certificateCompression[i];
+        let id;
+        if (algoName === 'zlib') id = 1;
+        else if (algoName === 'brotli') id = 2;
+        else if (algoName === 'zstd') id = 3;
+        else {
+          throw new ERR_INVALID_ARG_VALUE(
+            `${name}.certificateCompression[${i}]`, algoName,
+            "must be 'zlib', 'brotli', or 'zstd'");
+        }
+        packed |= id << (8 * (i + 1));
+      }
+      context.setCertificateCompression(packed);
     }
   }
 

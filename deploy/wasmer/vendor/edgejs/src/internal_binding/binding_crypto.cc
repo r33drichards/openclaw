@@ -100,6 +100,7 @@ struct CryptoBindingState {
   napi_ref public_key_object_ctor_ref = nullptr;
   napi_ref private_key_object_ctor_ref = nullptr;
   int32_t fips_mode = 0;
+  uint32_t fips_generation = 0;
 };
 
 CryptoBindingState* GetState(napi_env env) {
@@ -4296,6 +4297,16 @@ napi_value KeyObjectExport(napi_env env, napi_callback_info info) {
   return out != nullptr ? out : Undefined(env);
 }
 
+napi_value KeyObjectGetKeyType(napi_env env, napi_callback_info info) {
+  napi_value self = nullptr;
+  napi_get_cb_info(env, info, nullptr, nullptr, &self, nullptr);
+  KeyObjectWrap* wrap = UnwrapKeyObject(env, self);
+  if (wrap == nullptr) return Undefined(env);
+  napi_value type = nullptr;
+  napi_create_int32(env, wrap->key_type, &type);
+  return type;
+}
+
 napi_value KeyObjectGetAsymmetricKeyType(napi_env env, napi_callback_info info) {
   napi_value this_arg = nullptr;
   size_t argc = 0;
@@ -7996,7 +8007,7 @@ napi_value SignJobRun(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, nullptr, &this_arg, nullptr);
   JobWrap* wrap = UnwrapJob(env, this_arg);
   if (wrap == nullptr) return BuildJobResult(env, nullptr, Undefined(env));
-  if (wrap->args.size() < 11) {
+  if (wrap->args.size() < 12) {
     napi_value result = BuildJobErrorResult(env, "ERR_CRYPTO_OPERATION_FAILED", "Invalid sign job arguments");
     return FinalizeJobRunResult(env, this_arg, wrap, result);
   }
@@ -8009,17 +8020,17 @@ napi_value SignJobRun(napi_env env, napi_callback_info info) {
   napi_value key_format = GetRefValue(env, wrap->args[2]);
   napi_value key_type = GetRefValue(env, wrap->args[3]);
   napi_value key_passphrase = GetRefValue(env, wrap->args[4]);
-  napi_value data = EnsureBufferValue(env, GetRefValue(env, wrap->args[5]));
-  napi_value algorithm = GetRefValue(env, wrap->args[6]);
-  napi_value pss_salt_len = GetRefValue(env, wrap->args[7]);
-  napi_value rsa_padding = GetRefValue(env, wrap->args[8]);
-  napi_value dsa_sig_enc = GetRefValue(env, wrap->args[9]);
-  napi_value context = GetRefValue(env, wrap->args[10]);
+  napi_value data = EnsureBufferValue(env, GetRefValue(env, wrap->args[6]));
+  napi_value algorithm = GetRefValue(env, wrap->args[7]);
+  napi_value pss_salt_len = GetRefValue(env, wrap->args[8]);
+  napi_value rsa_padding = GetRefValue(env, wrap->args[9]);
+  napi_value dsa_sig_enc = GetRefValue(env, wrap->args[10]);
+  napi_value context = GetRefValue(env, wrap->args[11]);
 
   napi_value result = nullptr;
   if (job_mode == kSignJobModeVerify) {
     napi_value signature =
-        wrap->args.size() >= 12 ? EnsureBufferValue(env, GetRefValue(env, wrap->args[11])) : Undefined(env);
+        wrap->args.size() >= 13 ? EnsureBufferValue(env, GetRefValue(env, wrap->args[12])) : Undefined(env);
     std::vector<napi_value> call_args = {
         algorithm != nullptr ? algorithm : Undefined(env),
         data != nullptr ? data : Undefined(env),
@@ -8307,6 +8318,30 @@ napi_value CryptoGetCachedAliases(napi_env env, napi_callback_info info) {
   return out;
 }
 
+napi_value CryptoGetFipsGeneration(napi_env env, napi_callback_info info) {
+  CryptoBindingState* state = GetState(env);
+  napi_value generation = nullptr;
+  napi_create_uint32(env, state == nullptr ? 0 : state->fips_generation, &generation);
+  return generation;
+}
+
+napi_value CryptoIsKeyAlgorithmAvailable(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value name = nullptr;
+  napi_get_cb_info(env, info, &argc, &name, nullptr, nullptr);
+  if (argc == 0) return Undefined(env);
+  const std::string algorithm = GetStringValue(env, name);
+  const bool marked = ERR_set_mark() == 1;
+  EVP_KEYMGMT* keymgmt = EVP_KEYMGMT_fetch(nullptr, algorithm.c_str(), nullptr);
+  const bool available = keymgmt != nullptr;
+  EVP_KEYMGMT_free(keymgmt);
+  if (marked) ERR_pop_to_mark();
+  else ERR_clear_error();
+  napi_value result = nullptr;
+  napi_get_boolean(env, available, &result);
+  return result;
+}
+
 napi_value CryptoGetFips(napi_env env, napi_callback_info info) {
   CryptoBindingState* state = GetState(env);
   napi_value out = nullptr;
@@ -8322,6 +8357,7 @@ napi_value CryptoSetFips(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
   bool enabled = false;
   if (argc >= 1 && argv[0] != nullptr) napi_get_value_bool(env, argv[0], &enabled);
+  if (state->fips_mode != static_cast<int32_t>(enabled)) ++state->fips_generation;
   state->fips_mode = enabled ? 1 : 0;
   return Undefined(env);
 }
@@ -9037,6 +9073,7 @@ napi_value InitCrypto(napi_env env) {
   // Core constants.
   const std::pair<const char*, int32_t> constants[] = {
       {"kCryptoJobAsync", kCryptoJobAsync},
+      {"kCryptoJobWebCrypto", kCryptoJobAsync},
       {"kCryptoJobSync", kCryptoJobSync},
       {"kSignJobModeSign", kSignJobModeSign},
       {"kSignJobModeVerify", kSignJobModeVerify},
@@ -9142,6 +9179,8 @@ napi_value InitCrypto(napi_env env) {
   EnsurePropertyMethod(env, out, "secureHeapUsed", CryptoSecureHeapUsed);
   EnsurePropertyMethod(env, out, "getCachedAliases", CryptoGetCachedAliases);
   EnsurePropertyMethod(env, out, "getFipsCrypto", CryptoGetFips);
+  EnsurePropertyMethod(env, out, "getFipsCryptoGeneration", CryptoGetFipsGeneration);
+  EnsurePropertyMethod(env, out, "isKeyAlgorithmAvailable", CryptoIsKeyAlgorithmAvailable);
   EnsurePropertyMethod(env, out, "setFipsCrypto", CryptoSetFips);
   EnsurePropertyMethod(env, out, "testFipsCrypto", CryptoTestFips);
   EnsurePropertyMethod(env, out, "getOpenSSLSecLevelCrypto", CryptoGetOpenSSLSecLevel);
@@ -9291,6 +9330,7 @@ napi_value InitCrypto(napi_env env) {
                   {"initJwk", nullptr, KeyObjectInitJwk, nullptr, nullptr, nullptr, napi_default, nullptr},
                   {"exportJwk", nullptr, KeyObjectExportJwk, nullptr, nullptr, nullptr, napi_default, nullptr},
                   {"export", nullptr, KeyObjectExport, nullptr, nullptr, nullptr, napi_default, nullptr},
+                  {"getKeyType", nullptr, KeyObjectGetKeyType, nullptr, nullptr, nullptr, napi_default, nullptr},
                   {"getAsymmetricKeyType", nullptr, KeyObjectGetAsymmetricKeyType, nullptr, nullptr, nullptr,
                    napi_default, nullptr},
                   {"checkEcKeyData", nullptr, KeyObjectCheckEcKeyData, nullptr, nullptr, nullptr, napi_default,

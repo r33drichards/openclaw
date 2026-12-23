@@ -23,11 +23,18 @@ const { TextEncoder } = require('internal/encoding');
 const {
   ReadableStream,
   isReadableStream,
+  readableStreamDefaultReaderRead,
+  kChunk,
+  kClose,
+  kError,
 } = require('internal/webstreams/readablestream');
 
 const {
   WritableStream,
   isWritableStream,
+  writableStreamDefaultWriterIsStarted,
+  writableStreamDefaultWriterWriteFailure,
+  writableStreamDefaultWriterWriteWithRequest,
 } = require('internal/webstreams/writablestream');
 
 const {
@@ -52,6 +59,15 @@ const {
 const {
   Buffer,
 } = require('buffer');
+
+const {
+  kResolvedPromise,
+} = require('internal/webstreams/util');
+
+const {
+  getContinuationPreservedEmbedderData: currentContextFrame,
+  setContinuationPreservedEmbedderData: setContextFrame,
+} = internalBinding('async_context_frame');
 
 const {
   isAnyArrayBuffer,
@@ -84,12 +100,16 @@ const {
 const {
   WriteWrap,
   ShutdownWrap,
+  kArrayBufferOffset,
   kReadBytesOrError,
   kLastWriteWasAsync,
   streamBaseState,
 } = internalBinding('stream_wrap');
 
-const { eos } = require('internal/streams/end-of-stream');
+const {
+  eos,
+  kEosNodeSynchronousCallback,
+} = require('internal/streams/end-of-stream');
 
 const { zlib } = internalBinding('constants');
 const { UV_EOF } = internalBinding('uv');
@@ -133,6 +153,157 @@ function handleKnownInternalErrors(cause) {
     default:
       return cause;
   }
+}
+
+const noop = () => {};
+
+// A single shared write request tracks every chunk written to the
+// destination WritableStream, replacing the per-write promise pair that
+// writer.ready + writer.write() would allocate. Only one write/writev
+// batch is in flight at a time, so one callback slot is enough.
+// `promise` is non-undefined so writable-stream queue entries are
+// discriminated from kNilRequest by `promise === undefined`;
+// `failed`/`failure` latch a write that could not proceed. The callback
+// runs in the async context of the Node.js write that set it, as the
+// reaction to writer.write() did (see settle()).
+function createWriteTracker(getDestination) {
+  return {
+    promise: null,
+    pending: 0,
+    failed: false,
+    failure: undefined,
+    callback: undefined,
+    contextFrame: undefined,
+    error: undefined,
+    hasError: false,
+    dispatching: false,
+    resolve() {
+      this.pending--;
+      if (!this.dispatching && this.pending === 0 &&
+          this.callback !== undefined) {
+        this.settle();
+      }
+    },
+    reject(error) {
+      this.pending--;
+      if (!this.hasError) {
+        this.hasError = true;
+        this.error = error;
+      }
+      if (!this.dispatching && this.pending === 0 &&
+          this.callback !== undefined) {
+        this.settle();
+      }
+    },
+    settle() {
+      const contextFrame = this.contextFrame;
+      this.contextFrame = undefined;
+      const prior = currentContextFrame();
+      if (prior === contextFrame) {
+        this.settleInContext();
+        return;
+      }
+      // Completed from another async context (e.g. a write queued while
+      // the destination was starting): deliver from a reaction registered
+      // in the context of the write, once the destination has finished
+      // processing it.
+      setContextFrame(contextFrame);
+      PromisePrototypeThen(kResolvedPromise, () => this.settleInContext());
+      setContextFrame(prior);
+    },
+    settleInContext() {
+      const callback = this.callback;
+      this.callback = undefined;
+      let error;
+      if (this.hasError) {
+        error = this.error;
+        this.hasError = false;
+        this.error = undefined;
+      } else if (this.failed) {
+        error = this.failure;
+      }
+      this.failed = false;
+      this.failure = undefined;
+      if (error !== undefined) {
+        // Deliver failures in a microtask: this can run while the
+        // writable-stream machinery is mid-transition (e.g. inside
+        // writableStreamFinishErroring), and the callback typically
+        // destroys the stream, which re-enters the machinery.
+        PromisePrototypeThen(kResolvedPromise, () => {
+          try {
+            callback(error);
+          } catch (err) {
+            process.nextTick(() => destroy(getDestination(), err));
+          }
+        });
+        return;
+      }
+      try {
+        callback(error);
+      } catch (err) {
+        // In a next tick because this can run within a promise context,
+        // and any error thrown must not become an unhandled rejection.
+        process.nextTick(() => destroy(getDestination(), err));
+      }
+    },
+  };
+}
+
+// A write issued before the destination has started would be queued and
+// processed from the start step, in the async context of the code that
+// created the WritableStream. Dispatch it from a writer.ready reaction
+// instead, as the promise-based adapter did, so the sink runs in the
+// context of the Node.js write. The stream may have been closed or
+// errored (e.g. by destroy()) by then.
+function deferDispatch(writer, tracker, dispatchNow) {
+  const dispatch = () => {
+    const failure = writableStreamDefaultWriterWriteFailure(writer);
+    if (failure !== undefined) {
+      tracker.failed = true;
+      tracker.failure = failure;
+      tracker.settle();
+      return;
+    }
+    dispatchNow();
+  };
+  PromisePrototypeThen(writer.ready, dispatch, dispatch);
+}
+
+function dispatchWrite(writer, chunk, tracker) {
+  tracker.contextFrame = currentContextFrame();
+  if (!writableStreamDefaultWriterIsStarted(writer)) {
+    deferDispatch(writer, tracker,
+                  () => dispatchWriteNow(writer, chunk, tracker));
+    return;
+  }
+  dispatchWriteNow(writer, chunk, tracker);
+}
+
+function dispatchWriteNow(writer, chunk, tracker) {
+  tracker.dispatching = true;
+  writableStreamDefaultWriterWriteWithRequest(writer, chunk, tracker);
+  tracker.dispatching = false;
+  if (tracker.pending === 0)
+    tracker.settle();
+}
+
+function dispatchWritev(writer, chunks, tracker) {
+  tracker.contextFrame = currentContextFrame();
+  if (!writableStreamDefaultWriterIsStarted(writer)) {
+    deferDispatch(writer, tracker,
+                  () => dispatchWritevNow(writer, chunks, tracker));
+    return;
+  }
+  dispatchWritevNow(writer, chunks, tracker);
+}
+
+function dispatchWritevNow(writer, chunks, tracker) {
+  tracker.dispatching = true;
+  for (let i = 0; i < chunks.length; i++)
+    writableStreamDefaultWriterWriteWithRequest(writer, chunks[i].chunk, tracker);
+  tracker.dispatching = false;
+  if (tracker.pending === 0)
+    tracker.settle();
 }
 
 /**
@@ -179,7 +350,12 @@ function newWritableStreamFromStreamWritable(streamWritable, options = kEmptyObj
   const strategy =
     streamWritable.writableObjectMode ?
       new CountQueuingStrategy({ highWaterMark }) :
-      { highWaterMark };
+      {
+        highWaterMark,
+        size(chunk) {
+          return chunk?.byteLength ?? chunk?.length ?? 1;
+        },
+      };
 
   let controller;
   let backpressurePromise;
@@ -205,7 +381,7 @@ function newWritableStreamFromStreamWritable(streamWritable, options = kEmptyObj
         closed.reject(error);
         closed = undefined;
       }
-      controller.error(error);
+      controller?.error(error);
       controller = undefined;
       return;
     }
@@ -215,7 +391,7 @@ function newWritableStreamFromStreamWritable(streamWritable, options = kEmptyObj
       closed = undefined;
       return;
     }
-    controller.error(new AbortError());
+    controller?.error(new AbortError());
     controller = undefined;
   });
 
@@ -232,6 +408,9 @@ function newWritableStreamFromStreamWritable(streamWritable, options = kEmptyObj
         }
         if (streamWritable.writableNeedDrain || !streamWritable.write(chunk)) {
           backpressurePromise = PromiseWithResolvers();
+          if (!streamWritable.writableNeedDrain) {
+            backpressurePromise.resolve();
+          }
           return SafePromisePrototypeFinally(
             backpressurePromise.promise, () => {
               backpressurePromise = undefined;
@@ -299,6 +478,7 @@ function newStreamWritableFromWritableStream(writableStream, options = kEmptyObj
 
   const writer = writableStream.getWriter();
   let closed = false;
+  const writeTracker = createWriteTracker(() => writable);
 
   const writable = new Writable({
     highWaterMark,
@@ -307,30 +487,8 @@ function newStreamWritableFromWritableStream(writableStream, options = kEmptyObj
     signal,
 
     writev(chunks, callback) {
-      function done(error) {
-        try {
-          callback(error);
-        } catch (error) {
-          // In a next tick because this is happening within
-          // a promise context, and if there are any errors
-          // thrown we don't want those to cause an unhandled
-          // rejection. Let's just escape the promise and
-          // handle it separately.
-          process.nextTick(() => destroy(writable, error));
-        }
-      }
-
-      PromisePrototypeThen(
-        writer.ready,
-        () => {
-          return PromisePrototypeThen(
-            SafePromiseAllReturnVoid(
-              chunks,
-              (data) => writer.write(data.chunk)),
-            done,
-            done);
-        },
-        done);
+      writeTracker.callback = callback;
+      dispatchWritev(writer, chunks, writeTracker);
     },
 
     write(chunk, encoding, callback) {
@@ -349,23 +507,8 @@ function newStreamWritableFromWritableStream(writableStream, options = kEmptyObj
         }
       }
 
-      function done(error) {
-        try {
-          callback(error);
-        } catch (error) {
-          destroy(writable, error);
-        }
-      }
-
-      PromisePrototypeThen(
-        writer.ready,
-        () => {
-          return PromisePrototypeThen(
-            writer.write(chunk),
-            done,
-            done);
-        },
-        done);
+      writeTracker.callback = callback;
+      dispatchWrite(writer, chunk, writeTracker);
     },
 
     destroy(error, callback) {
@@ -442,6 +585,8 @@ function newStreamWritableFromWritableStream(writableStream, options = kEmptyObj
   return writable;
 }
 
+const kErrorSentinelAttached = Symbol('kErrorSentinelAttached');
+
 /**
  * @typedef {import('./queuingstrategies').QueuingStrategy} QueuingStrategy
  * @param {Readable} streamReadable
@@ -468,89 +613,82 @@ function newReadableStreamFromStreamReadable(streamReadable, options = kEmptyObj
   }
 
   const isBYOB = options.type === 'bytes';
-
-  if (isDestroyed(streamReadable) || !isReadable(streamReadable)) {
-    const readable = new ReadableStream();
-    readable.cancel();
-    return readable;
-  }
-
-  const objectMode = streamReadable.readableObjectMode;
-  const highWaterMark = streamReadable.readableHighWaterMark;
-
-  const evaluateStrategyOrFallback = (strategy) => {
-    // If the stream is BYOB, we only use highWaterMark
-    if (isBYOB)
-      return { highWaterMark };
-    // If there is a strategy available, use it
-    if (strategy)
-      return strategy;
-
-    if (objectMode) {
-      // When running in objectMode explicitly but no strategy, we just fall
-      // back to CountQueuingStrategy
-      return new CountQueuingStrategy({ highWaterMark });
-    }
-
-    return new ByteLengthQueuingStrategy({ highWaterMark });
-  };
-
-  const strategy = evaluateStrategyOrFallback(options?.strategy);
-
   let controller;
   let wasCanceled = false;
+  let strategy;
 
-  function onData(chunk) {
-    // Copy the Buffer to detach it from the pool.
-    if (Buffer.isBuffer(chunk) && !objectMode)
-      chunk = new Uint8Array(chunk);
-    controller.enqueue(chunk);
-    if (controller.desiredSize <= 0)
-      streamReadable.pause();
-  }
-
-  streamReadable.pause();
-
-  const cleanup = eos(streamReadable, (error) => {
-    error = handleKnownInternalErrors(error);
-
-    cleanup();
-    // This is a protection against non-standard, legacy streams
-    // that happen to emit an error event again after finished is called.
-    streamReadable.on('error', () => {});
-    if (error)
-      return controller.error(error);
-    // Was already canceled
-    if (wasCanceled) {
-      return;
-    }
-    controller.close();
-  });
-
-  streamReadable.on('data', onData);
-
-  return new ReadableStream({
+  /** @type {UnderlyingSource} */
+  const underlyingSource = {
+    __proto__: null,
     type: isBYOB ? 'bytes' : undefined,
-    start(c) {
-      controller = c;
-      if (isBYOB) {
-        streamReadable.once('end', () => {
-          // close the controller
-          controller.close();
-          // And unlock the last BYOB read request
-          controller.byobRequest?.respond(0);
-          wasCanceled = true;
-        });
-      }
-    },
-
-    pull() { streamReadable.resume(); },
-
+    start(c) { controller = c; },
     cancel(reason) {
       wasCanceled = true;
       destroy(streamReadable, reason);
     },
-  }, strategy);
+  };
+
+  const readable = isReadable(streamReadable);
+  const objectMode = streamReadable.readableObjectMode;
+  if (readable) {
+    underlyingSource.pull = function pull() {
+      streamReadable.resume();
+    };
+
+    const highWaterMark = streamReadable.readableHighWaterMark;
+    strategy = isBYOB ? { highWaterMark } :
+      options.strategy ?? new (objectMode ? CountQueuingStrategy : ByteLengthQueuingStrategy)({ highWaterMark });
+  }
+  const readableStream = new ReadableStream(underlyingSource, strategy);
+
+  // When adapting a Duplex as a ReadableStream, readable completion should not
+  // wait for a half-open writable side to finish as well.
+  let cleanup = noop;
+  cleanup = eos(streamReadable, {
+    __proto__: null,
+    writable: false,
+    [kEosNodeSynchronousCallback]: true,
+  }, (error) => {
+    error = handleKnownInternalErrors(error);
+
+    // If eos calls the callback synchronously, cleanup is still a no-op here.
+    cleanup();
+
+    if (!(kErrorSentinelAttached in streamReadable)) {
+      // This is a protection against non-standard, legacy streams
+      // that happen to emit an error event again after finished is called.
+      streamReadable.on('error', noop);
+      streamReadable[kErrorSentinelAttached] = true;
+    }
+    if (wasCanceled) {
+      return;
+    }
+    wasCanceled = true;
+    if (error)
+      return controller.error(error);
+    controller.close();
+    if (isBYOB)
+      controller.byobRequest?.respond(0);
+  });
+
+  if (wasCanceled) {
+    // `eos` called the callback synchronously
+    cleanup();
+  } else if (readable) {
+    streamReadable.pause();
+
+    streamReadable.on('data', function onData(chunk) {
+      if (wasCanceled) return;
+      // Copy the Buffer to detach it from the pool.
+      if (Buffer.isBuffer(chunk) && !objectMode)
+        chunk = new Uint8Array(chunk);
+      controller.enqueue(chunk);
+      if (controller.desiredSize <= 0)
+        streamReadable.pause();
+    });
+  }
+
+  return readableStream;
 }
 
 /**
@@ -585,6 +723,14 @@ function newStreamReadableFromReadableStream(readableStream, options = kEmptyObj
 
   const reader = readableStream.getReader();
   let closed = false;
+  let readRequest;
+  let pendingChunk;
+
+  function forwardChunk() {
+    const chunk = pendingChunk;
+    pendingChunk = undefined;
+    readable.push(chunk);
+  }
 
   const readable = new Readable({
     objectMode,
@@ -593,17 +739,25 @@ function newStreamReadableFromReadableStream(readableStream, options = kEmptyObj
     signal,
 
     read() {
-      PromisePrototypeThen(
-        reader.read(),
-        (chunk) => {
-          if (chunk.done) {
-            // Value should always be undefined here.
-            readable.push(null);
-          } else {
-            readable.push(chunk.value);
-          }
+      // At most one read is in flight (Readable does not call read()
+      // again before push()), so a single reused read request replaces
+      // the promise, read-result object, and reaction closures that
+      // reader.read() would allocate per chunk. The chunk is forwarded
+      // in a microtask to keep the old reaction position: a sync push
+      // could deliver a chunk that an error or destroy should beat.
+      readRequest ??= {
+        [kChunk](chunk) {
+          pendingChunk = chunk;
+          PromisePrototypeThen(kResolvedPromise, forwardChunk);
         },
-        (error) => destroy(readable, error));
+        [kClose]() {
+          readable.push(null);
+        },
+        [kError](error) {
+          destroy(readable, error);
+        },
+      };
+      readableStreamDefaultReaderRead(reader, readRequest);
     },
 
     destroy(error, callback) {
@@ -758,6 +912,15 @@ function newStreamDuplexFromReadableWritablePair(pair = kEmptyObject, options = 
   const reader = readableStream.getReader();
   let writableClosed = false;
   let readableClosed = false;
+  let readRequest;
+  let pendingChunk;
+  const writeTracker = createWriteTracker(() => duplex);
+
+  function forwardChunk() {
+    const chunk = pendingChunk;
+    pendingChunk = undefined;
+    duplex.push(chunk);
+  }
 
   const duplex = new Duplex({
     allowHalfOpen,
@@ -768,30 +931,8 @@ function newStreamDuplexFromReadableWritablePair(pair = kEmptyObject, options = 
     signal,
 
     writev(chunks, callback) {
-      function done(error) {
-        try {
-          callback(error);
-        } catch (error) {
-          // In a next tick because this is happening within
-          // a promise context, and if there are any errors
-          // thrown we don't want those to cause an unhandled
-          // rejection. Let's just escape the promise and
-          // handle it separately.
-          process.nextTick(() => destroy(duplex, error));
-        }
-      }
-
-      PromisePrototypeThen(
-        writer.ready,
-        () => {
-          return PromisePrototypeThen(
-            SafePromiseAllReturnVoid(
-              chunks,
-              (data) => writer.write(data.chunk)),
-            done,
-            done);
-        },
-        done);
+      writeTracker.callback = callback;
+      dispatchWritev(writer, chunks, writeTracker);
     },
 
     write(chunk, encoding, callback) {
@@ -810,23 +951,8 @@ function newStreamDuplexFromReadableWritablePair(pair = kEmptyObject, options = 
         }
       }
 
-      function done(error) {
-        try {
-          callback(error);
-        } catch (error) {
-          destroy(duplex, error);
-        }
-      }
-
-      PromisePrototypeThen(
-        writer.ready,
-        () => {
-          return PromisePrototypeThen(
-            writer.write(chunk),
-            done,
-            done);
-        },
-        done);
+      writeTracker.callback = callback;
+      dispatchWrite(writer, chunk, writeTracker);
     },
 
     final(callback) {
@@ -852,16 +978,21 @@ function newStreamDuplexFromReadableWritablePair(pair = kEmptyObject, options = 
     },
 
     read() {
-      PromisePrototypeThen(
-        reader.read(),
-        (chunk) => {
-          if (chunk.done) {
-            duplex.push(null);
-          } else {
-            duplex.push(chunk.value);
-          }
+      // Same single-in-flight reused read request as
+      // newStreamReadableFromReadableStream().
+      readRequest ??= {
+        [kChunk](chunk) {
+          pendingChunk = chunk;
+          PromisePrototypeThen(kResolvedPromise, forwardChunk);
         },
-        (error) => destroy(duplex, error));
+        [kClose]() {
+          duplex.push(null);
+        },
+        [kError](error) {
+          destroy(duplex, error);
+        },
+      };
+      readableStreamDefaultReaderRead(reader, readRequest);
     },
 
     destroy(error, callback) {
@@ -1046,7 +1177,8 @@ function newReadableStreamFromStreamBase(streamBase, strategy, options = kEmptyO
         return;
       }
 
-      controller.enqueue(arrayBuffer);
+      const offset = streamBaseState[kArrayBufferOffset];
+      controller.enqueue(new Uint8Array(arrayBuffer, offset, nread));
 
       if (controller.desiredSize <= 0)
         streamBase.readStop();

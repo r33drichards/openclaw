@@ -7,7 +7,6 @@ const {
   ArrayPrototypePop,
   ArrayPrototypePush,
   ArrayPrototypeReduce,
-  ArrayPrototypeSlice,
   ArrayPrototypeSome,
   JSONParse,
   MathFloor,
@@ -30,7 +29,11 @@ const {
   StringPrototypeSplit,
 } = primordials;
 
-const { AsyncResource } = require('async_hooks');
+const {
+  parseTagFilterExpression,
+} = require('internal/test_runner/tag_filter');
+
+const { AsyncLocalStorage, AsyncResource } = require('async_hooks');
 const { tracingChannel } = require('diagnostics_channel');
 const { relative, sep, resolve } = require('path');
 const { createWriteStream, readFileSync } = require('fs');
@@ -52,7 +55,7 @@ const {
   validateUint32,
 } = require('internal/validators');
 const { validatePath } = require('internal/fs/utils');
-const { kEmptyObject } = require('internal/util');
+const { emitExperimentalWarning, kEmptyObject } = require('internal/util');
 
 const coverageColors = {
   __proto__: null,
@@ -162,31 +165,6 @@ function createSeededGenerator(seed) {
   };
 }
 
-/**
- * Return a deterministically shuffled copy of an array.
- * @template T
- * @param {T[]} values
- * @param {number} seed
- * @returns {T[]}
- */
-function shuffleArrayWithSeed(values, seed) {
-  if (values.length < 2) {
-    return values;
-  }
-
-  const randomized = ArrayPrototypeSlice(values);
-  const random = createSeededGenerator(seed);
-
-  for (let i = randomized.length - 1; i > 0; i--) {
-    const j = MathFloor(random() * (i + 1));
-    const tmp = randomized[i];
-    randomized[i] = randomized[j];
-    randomized[j] = tmp;
-  }
-
-  return randomized;
-}
-
 function tryBuiltinReporter(name) {
   const builtinPath = kBuiltinReporters.get(name);
 
@@ -257,6 +235,8 @@ async function getReportersMap(reporters, destinations) {
 }
 
 const reporterScope = new AsyncResource('TestReporterScope');
+// Tracks the Test (or reporterScope) that owns the current async context.
+const testStorage = new AsyncLocalStorage();
 const testChannel = tracingChannel('node.test');
 let globalTestOptions;
 
@@ -267,6 +247,7 @@ function parseCommandLine() {
 
   const isTestRunner = getOptionValue('--test');
   const coverage = getOptionValue('--experimental-test-coverage');
+  const coverageIncludeAll = getOptionValue('--test-coverage-include-all');
   const forceExit = getOptionValue('--test-force-exit');
   const sourceMaps = getOptionValue('--enable-source-maps');
   const updateSnapshots = getOptionValue('--test-update-snapshots');
@@ -293,6 +274,8 @@ function parseCommandLine() {
   let shard;
   let testNamePatterns = mapPatternFlagToRegExArray('--test-name-pattern');
   let testSkipPatterns = mapPatternFlagToRegExArray('--test-skip-pattern');
+  let testTagFilters = null;
+  let testTagFilterExpressions = null;
 
   if (isChildProcessV8) {
     kBuiltinReporters.set('v8-serializer', 'internal/test_runner/reporter/v8-serializer');
@@ -324,6 +307,20 @@ function parseCommandLine() {
 
   if (isTestRunner) {
     isolation = getOptionValue('--test-isolation');
+
+    const tagFilterFlag = getOptionValue('--experimental-test-tag-filter');
+    if (tagFilterFlag?.length > 0) {
+      emitExperimentalWarning('Test tags');
+      // File wrappers are exempt from tag filtering, so holding the parsed
+      // ASTs in the parent is safe under any isolation mode; under
+      // isolation='process' the source expressions are re-emitted to the
+      // child processes, which re-parse and apply the filter themselves.
+      testTagFilterExpressions = tagFilterFlag;
+      testTagFilters = ArrayPrototypeMap(
+        tagFilterFlag,
+        (expr, i) => parseTagFilterExpression(expr, `--experimental-test-tag-filter[${i}]`),
+      );
+    }
 
     if (isolation === 'none') {
       concurrency = 1;
@@ -363,6 +360,15 @@ function parseCommandLine() {
     const testSkipPatternFlag = getOptionValue('--test-skip-pattern');
     testSkipPatterns = testSkipPatternFlag?.length > 0 ?
       ArrayPrototypeMap(testSkipPatternFlag, (re) => convertStringToRegExp(re, '--test-skip-pattern')) : null;
+    const tagFilterFlag = getOptionValue('--experimental-test-tag-filter');
+    if (tagFilterFlag?.length > 0) {
+      emitExperimentalWarning('Test tags');
+      testTagFilterExpressions = tagFilterFlag;
+      testTagFilters = ArrayPrototypeMap(
+        tagFilterFlag,
+        (expr, i) => parseTagFilterExpression(expr, `--experimental-test-tag-filter[${i}]`),
+      );
+    }
   }
 
   if (coverage) {
@@ -393,7 +399,7 @@ function parseCommandLine() {
     randomize = true;
   }
 
-  const setup = reporterScope.bind(async (rootReporter) => {
+  const setup = reporterScope.bind((rootReporter) => testStorage.run(reporterScope, async () => {
     const reportersMap = await getReportersMap(reporters, destinations);
     for (let i = 0; i < reportersMap.length; i++) {
       const { reporter, destination } = reportersMap[i];
@@ -401,13 +407,14 @@ function parseCommandLine() {
     }
 
     reporterScope.reporters = reportersMap;
-  });
+  }));
 
   globalTestOptions = {
     __proto__: null,
     isTestRunner,
     concurrency,
     coverage,
+    coverageIncludeAll,
     coverageExcludeGlobs,
     coverageIncludeGlobs,
     destinations,
@@ -424,6 +431,8 @@ function parseCommandLine() {
     sourceMaps,
     testNamePatterns,
     testSkipPatterns,
+    testTagFilterExpressions,
+    testTagFilters,
     timeout,
     updateSnapshots,
     watch,
@@ -726,8 +735,8 @@ module.exports = {
   kDefaultPattern,
   kMaxRandomSeed,
   parseCommandLine,
-  shuffleArrayWithSeed,
   reporterScope,
+  testStorage,
   shouldColorizeTestFiles,
   getCoverageReport,
   setupGlobalSetupTeardownFunctions,

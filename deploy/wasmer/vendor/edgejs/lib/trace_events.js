@@ -15,10 +15,15 @@ const {
 } = require('internal/errors').codes;
 
 const { ownsProcessState } = require('internal/worker');
-if (!hasTracing || !ownsProcessState)
+const {
+  CategorySet,
+  getEnabledCategories,
+  hasAgent,
+} = internalBinding('trace_events');
+// Edge.js supplies tracing directly through CategorySet.
+if (!hasTracing || !ownsProcessState || (hasAgent && !hasAgent()))
   throw new ERR_TRACE_EVENTS_UNAVAILABLE();
 
-const { CategorySet, getEnabledCategories } = internalBinding('trace_events');
 const { customInspectSymbol } = require('internal/util');
 const { format } = require('internal/util/inspect');
 const {

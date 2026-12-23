@@ -47,6 +47,7 @@ const {
   resetRootCertStore,
   getUserRootCertificates,
   getSSLCiphers,
+  getCertificateCompressionAlgorithms,
   startLoadingCertificatesOffThread,
 } = internalBinding('crypto');
 
@@ -68,7 +69,8 @@ const { Buffer } = require('buffer');
 const { canonicalizeIP } = internalBinding('cares_wrap');
 const tlsCommon = require('internal/tls/common');
 const tlsWrap = require('internal/tls/wrap');
-const { validateString } = require('internal/validators');
+const { domainToASCII } = require('internal/url');
+const { validateArray, validateString } = require('internal/validators');
 
 const {
   namespace: {
@@ -110,6 +112,10 @@ else
 
 exports.getCiphers = internalUtil.cachedResult(
   () => internalUtil.filterDuplicateStrings(getSSLCiphers(), true),
+);
+
+exports.getCertificateCompressionAlgorithms = internalUtil.cachedResult(
+  () => getCertificateCompressionAlgorithms(),
 );
 
 let bundledRootCertificates;
@@ -200,9 +206,7 @@ function getCACertificates(type = 'default') {
 exports.getCACertificates = getCACertificates;
 
 function setDefaultCACertificates(certs) {
-  if (!ArrayIsArray(certs)) {
-    throw new ERR_INVALID_ARG_TYPE('certs', 'Array', certs);
-  }
+  validateArray(certs, 'certs');
 
   // Verify that all elements in the array are strings
   for (let i = 0; i < certs.length; i++) {
@@ -247,6 +251,10 @@ function convertProtocols(protocols) {
   const lens = new Array(protocols.length);
   const buff = Buffer.allocUnsafe(protocols.reduce((p, c, i) => {
     const len = Buffer.byteLength(c);
+    if (len === 0) {
+      throw new ERR_INVALID_ARG_VALUE(`protocols[${i}]`, c,
+                                      'must be a non-empty string');
+    }
     if (len > 255) {
       throw new ERR_OUT_OF_RANGE('The byte length of the protocol at index ' +
         `${i} exceeds the maximum length.`, '<= 255', len, true);
@@ -265,18 +273,41 @@ function convertProtocols(protocols) {
   return buff;
 }
 
+function validateALPNBuffer(buffer) {
+  // Wire format: sequence of <len><proto> where len is 1 byte (1-255) and
+  // exactly len bytes follow, no trailing bytes, no zero-length entries.
+  // Empty buffer is allowed and means skip ALPN (same as []).
+  let offset = 0;
+  while (offset < buffer.length) {
+    const len = buffer[offset];
+    if (len === 0) {
+      throw new ERR_INVALID_ARG_VALUE('ALPNProtocols', buffer,
+                                      'must not contain zero-length protocol');
+    }
+    if (offset + 1 + len > buffer.length) {
+      throw new ERR_INVALID_ARG_VALUE('ALPNProtocols', buffer,
+                                      'contains truncated protocol');
+    }
+    offset += 1 + len;
+  }
+}
+
 exports.convertALPNProtocols = function convertALPNProtocols(protocols, out) {
   // If protocols is Array - translate it into buffer
   if (ArrayIsArray(protocols)) {
     out.ALPNProtocols = convertProtocols(protocols);
   } else if (isUint8Array(protocols)) {
     // Copy new buffer not to be modified by user.
-    out.ALPNProtocols = Buffer.from(protocols);
+    const buf = Buffer.from(protocols);
+    validateALPNBuffer(buf);
+    out.ALPNProtocols = buf;
   } else if (isArrayBufferView(protocols)) {
-    out.ALPNProtocols = Buffer.from(protocols.buffer.slice(
+    const buf = Buffer.from(protocols.buffer.slice(
       protocols.byteOffset,
       protocols.byteOffset + protocols.byteLength,
     ));
+    validateALPNBuffer(buf);
+    out.ALPNProtocols = buf;
   }
 };
 
@@ -396,6 +427,17 @@ function splitEscapedAltNames(altNames) {
   return result;
 }
 
+// domainToASCII() is implemented on top of the URL host parser, which stops at
+// path, query and fragment delimiters ("/", "?", "#" and backslash),
+// percent-decodes and drops a few code points. Passing a hostname through it
+// can therefore yield a different host than the one the application actually
+// connects to (the original string is used for name resolution and SNI), so
+// the certificate would be checked against a host the application never asked
+// for. Every one of these code points (the WHATWG "forbidden host code point"
+// set) is invalid in a DNS hostname, so failing closed is safe.
+// eslint-disable-next-line no-control-regex
+const forbiddenHostCodePoint = /[\u0000\u0009\u000A\u000D\u0020#%/:<>?@[\]\\^|]/;
+
 exports.checkServerIdentity = function checkServerIdentity(hostname, cert) {
   const subject = cert.subject;
   const altNames = cert.subjectaltname;
@@ -403,6 +445,33 @@ exports.checkServerIdentity = function checkServerIdentity(hostname, cert) {
   const ips = [];
 
   hostname = '' + hostname;
+  const hostnameASCII = domainToASCII(hostname);
+
+  // Remove trailing dots for error messages and matching.
+  hostname = unfqdn(hostname);
+  const hostnameASCIIWithoutFQDN = unfqdn(hostnameASCII);
+
+  // URL hostnames retain brackets around IPv6 literals.
+  let hostnameIP = hostname;
+  if (hostname[0] === '[' && hostname[hostname.length - 1] === ']') {
+    const unbracketed = hostname.slice(1, -1);
+    if (net.isIP(unbracketed) === 6) {
+      hostnameIP = unbracketed;
+    }
+  }
+  const hostnameIsIP = net.isIP(hostnameIP);
+  const hostnameASCIIIsIP = net.isIP(hostnameASCIIWithoutFQDN);
+
+  // The application's hostname is only meaningful for the exact string it
+  // supplied, but domainToASCII() can silently shorten it. Reject hostnames
+  // containing a forbidden host code point so the certificate is not validated
+  // against a host that was never requested (e.g. "agent1/.bank.example" must
+  // not be verified as "agent1"). IP literals are exempt because IPv6 uses
+  // "[", "]" and ":" legitimately.
+  if (!hostnameIsIP && forbiddenHostCodePoint.test(hostname)) {
+    return new ERR_TLS_CERT_ALTNAME_INVALID(
+      'Host contains a forbidden host code point', hostname, cert);
+  }
 
   if (altNames) {
     const splitAltNames = altNames.includes('"') ?
@@ -417,17 +486,30 @@ exports.checkServerIdentity = function checkServerIdentity(hostname, cert) {
     });
   }
 
+  // Non-canonical IP address spellings can be interpreted differently by
+  // domainToASCII() and the operating system resolver. Reject them instead of
+  // validating a certificate against an address that may not be the peer.
+  if (!hostnameIsIP && hostnameASCIIIsIP) {
+    return new ERR_TLS_CERT_ALTNAME_INVALID(
+      'Host is a non-canonical IP address', hostname, cert);
+  }
+
   let valid = false;
   let reason = 'Unknown reason';
 
-  hostname = unfqdn(hostname);  // Remove trailing dot for error messages.
-
-  if (net.isIP(hostname)) {
-    valid = ips.includes(canonicalizeIP(hostname));
-    if (!valid)
-      reason = `IP: ${hostname} is not in the cert's list: ` + ips.join(', ');
+  // An IP literal must not be IDNA-normalized: domainToASCII() returns '' for
+  // an unbracketed IPv6 literal (it is not a domain), while preserving brackets
+  // around a bracketed one. Match IP hosts against the unbracketed original
+  // hostname (net.isIP() rejects non-ASCII, so there is no IDNA confusion to
+  // guard against here); the normalized form is kept for the DNS-name path.
+  if (hostnameIsIP) {
+    valid = ips.includes(canonicalizeIP(hostnameIP));
+    if (!valid) {
+      reason =
+        `IP: ${hostname} is not in the cert's list: ` + ips.join(', ');
+    }
   } else if (dnsNames.length > 0 || subject?.CN) {
-    const hostParts = splitHost(hostname);
+    const hostParts = splitHost(hostnameASCII);
     const wildcard = (pattern) => check(hostParts, pattern, true);
 
     if (dnsNames.length > 0) {

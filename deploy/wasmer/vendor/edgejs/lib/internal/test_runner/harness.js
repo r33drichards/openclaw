@@ -6,14 +6,9 @@ const {
   Promise,
   PromiseResolve,
   PromiseWithResolvers,
-  SafeMap,
   SafePromiseAllReturnVoid,
 } = primordials;
 const { getCallerLocation } = internalBinding('util');
-const {
-  createHook,
-  executionAsyncId,
-} = require('async_hooks');
 const { relative } = require('path');
 const {
   codes: {
@@ -26,6 +21,7 @@ const {
   parseCommandLine,
   reporterScope,
   shouldColorizeTestFiles,
+  testStorage,
   setupGlobalSetupTeardownFunctions,
   parsePreviousRuns,
 } = require('internal/test_runner/utils');
@@ -35,11 +31,8 @@ const { queueMicrotask } = require('internal/process/task_queues');
 const { TIMEOUT_MAX } = require('internal/timers');
 const { clearInterval, setImmediate, setInterval } = require('timers');
 const { bigint: hrtime } = process.hrtime;
-const testResources = new SafeMap();
 let globalRoot;
 let globalSetupExecuted = false;
-
-testResources.set(reporterScope.asyncId(), reporterScope);
 
 function createTestTree(rootTestOptions, globalOptions) {
   const buildPhaseDeferred = PromiseWithResolvers();
@@ -47,6 +40,7 @@ function createTestTree(rootTestOptions, globalOptions) {
     globalOptions.testSkipPatterns;
   const isFilteringByOnly = (globalOptions.isolation === 'process' || process.env.NODE_TEST_CONTEXT) ?
     globalOptions.only : true;
+  const isFilteringByTags = globalOptions.testTagFilters != null;
   const harness = {
     __proto__: null,
     buildPromise: buildPhaseDeferred.promise,
@@ -76,6 +70,7 @@ function createTestTree(rootTestOptions, globalOptions) {
     previousRuns: null,
     isFilteringByName,
     isFilteringByOnly,
+    isFilteringByTags,
     async runBootstrap() {
       if (globalSetupExecuted) {
         return PromiseResolve();
@@ -122,7 +117,7 @@ function createProcessEventHandler(eventName, rootTest) {
       throw err;
     }
 
-    const test = testResources.get(executionAsyncId());
+    const test = testStorage.getStore();
 
     // Check if this error is coming from a reporter. If it is, throw it.
     if (test === reporterScope) {
@@ -228,27 +223,6 @@ function setupFailureStateFile(rootTest, globalOptions) {
 }
 
 function setupProcessState(root, globalOptions) {
-  const hook = createHook({
-    __proto__: null,
-    init(asyncId, type, triggerAsyncId, resource) {
-      if (resource instanceof Test) {
-        testResources.set(asyncId, resource);
-        return;
-      }
-
-      const parent = testResources.get(triggerAsyncId);
-
-      if (parent !== undefined) {
-        testResources.set(asyncId, parent);
-      }
-    },
-    destroy(asyncId) {
-      testResources.delete(asyncId);
-    },
-  });
-
-  hook.enable();
-
   const exceptionHandler =
     createProcessEventHandler('uncaughtException', root);
   const rejectionHandler =
@@ -280,7 +254,6 @@ function setupProcessState(root, globalOptions) {
       root.harness.globalTeardownFunction = null;
     }
 
-    hook.disable();
     process.removeListener('uncaughtException', exceptionHandler);
     process.removeListener('unhandledRejection', rejectionHandler);
     process.removeListener('beforeExit', exitHandler);
@@ -387,7 +360,7 @@ async function startSubtestAfterBootstrap(subtest) {
 
 function runInParentContext(Factory) {
   function run(name, options, fn, overrides) {
-    const parent = testResources.get(executionAsyncId()) || lazyBootstrapRoot();
+    const parent = testStorage.getStore() || lazyBootstrapRoot();
     const subtest = parent.createSubtest(Factory, name, options, fn, overrides);
     if (parent instanceof Suite) {
       return PromiseResolve();
@@ -420,7 +393,7 @@ function runInParentContext(Factory) {
 
 function hook(hook) {
   return (fn, options) => {
-    const parent = testResources.get(executionAsyncId()) || lazyBootstrapRoot();
+    const parent = testStorage.getStore() || lazyBootstrapRoot();
     parent.createHook(hook, fn, {
       __proto__: null,
       ...options,
@@ -431,8 +404,18 @@ function hook(hook) {
   };
 }
 
+function getTestContext() {
+  const test = testStorage.getStore();
+  // Exclude the reporter sentinel
+  if (test === undefined || test === reporterScope) {
+    return undefined;
+  }
+  return test.getCtx();
+}
+
 module.exports = {
   createTestTree,
+  getTestContext,
   test: runInParentContext(Test),
   suite: runInParentContext(Suite),
   before: hook('before'),

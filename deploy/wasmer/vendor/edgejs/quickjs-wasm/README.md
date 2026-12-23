@@ -63,6 +63,8 @@ invocations need the option shown below.
 
 ```sh
 wasmer run --stack-size 8388608 openclaw-edgejs.webc -- --version
+wasmer run --stack-size 8388608 --volume "$PWD/../vendor/edgejs/quickjs-wasm:/tests" \
+  openclaw-edgejs.webc -- /tests/test-node-compat.mjs
 wasmer run --stack-size 8388608 openclaw-edgejs.webc -- -e "console.log('hello from quickjs')"
 ```
 
@@ -71,7 +73,7 @@ The `edge` command remains the default entrypoint. The package also exposes
 
 ## Ephemeral guest permissions
 
-This fork vendors the Node 24.16.0 JS library. Edge.js still uses QuickJS
+This fork vendors the Node 24.24.0 JS library. Edge.js still uses QuickJS
 and its own native bindings. The compatibility version does not guarantee
 that every Node API is available. In particular, OpenClaw needs a separate
 SQLite adapter.

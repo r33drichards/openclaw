@@ -13,7 +13,6 @@ const {
   Number,
   NumberIsFinite,
   ObjectDefineProperties,
-  ObjectDefineProperty,
   ObjectIs,
   ObjectSetPrototypeOf,
   ReflectOwnKeys,
@@ -26,6 +25,7 @@ const {
 } = primordials;
 
 const { Buffer } = require('buffer');
+const { isBuffer: BufferIsBuffer } = Buffer;
 const {
   UVException,
   codes: {
@@ -48,11 +48,13 @@ const {
   once,
   deprecate,
   isWindows,
+  setOwnProperty,
 } = require('internal/util');
 const { toPathIfFileURL } = require('internal/url');
 const {
   validateAbortSignal,
   validateBoolean,
+  validateBuffer,
   validateFunction,
   validateInt32,
   validateInteger,
@@ -449,10 +451,10 @@ const lazyDateFields = {
     enumerable: true,
     configurable: true,
     get() {
-      return this.atime = dateFromMs(this.atimeMs);
+      return setOwnProperty(this, 'atime', dateFromMs(this.atimeMs));
     },
     set(value) {
-      ObjectDefineProperty(this, 'atime', { __proto__: null, value, writable: true });
+      setOwnProperty(this, 'atime', value);
     },
   },
   mtime: {
@@ -460,10 +462,10 @@ const lazyDateFields = {
     enumerable: true,
     configurable: true,
     get() {
-      return this.mtime = dateFromMs(this.mtimeMs);
+      return setOwnProperty(this, 'mtime', dateFromMs(this.mtimeMs));
     },
     set(value) {
-      ObjectDefineProperty(this, 'mtime', { __proto__: null, value, writable: true });
+      setOwnProperty(this, 'mtime', value);
     },
   },
   ctime: {
@@ -471,10 +473,10 @@ const lazyDateFields = {
     enumerable: true,
     configurable: true,
     get() {
-      return this.ctime = dateFromMs(this.ctimeMs);
+      return setOwnProperty(this, 'ctime', dateFromMs(this.ctimeMs));
     },
     set(value) {
-      ObjectDefineProperty(this, 'ctime', { __proto__: null, value, writable: true });
+      setOwnProperty(this, 'ctime', value);
     },
   },
   birthtime: {
@@ -482,10 +484,10 @@ const lazyDateFields = {
     enumerable: true,
     configurable: true,
     get() {
-      return this.birthtime = dateFromMs(this.birthtimeMs);
+      return setOwnProperty(this, 'birthtime', dateFromMs(this.birthtimeMs));
     },
     set(value) {
-      ObjectDefineProperty(this, 'birthtime', { __proto__: null, value, writable: true });
+      setOwnProperty(this, 'birthtime', value);
     },
   },
 };
@@ -592,7 +594,8 @@ function getStatFsFromBinding(stats) {
 function stringToFlags(flags, name = 'flags') {
   if (typeof flags === 'number') {
     validateInt32(flags, name);
-    return flags;
+    // Coerce -0 to +0.
+    return flags + 0;
   }
 
   if (flags == null) {
@@ -921,6 +924,60 @@ const validateStringAfterArrayBufferView = hideStackFrames((buffer, name) => {
   }
 });
 
+const validateReadFileBufferOptions = hideStackFrames((options) => {
+  const { buffer } = options;
+
+  if (buffer !== undefined && typeof buffer !== 'function' &&
+      !isArrayBufferView(buffer)) {
+    throw new ERR_INVALID_ARG_TYPE.HideStackFramesError(
+      'options.buffer',
+      ['Buffer', 'TypedArray', 'DataView', 'Function'],
+      buffer,
+    );
+  }
+});
+
+function getReadFileBufferByteLengthName(options) {
+  return typeof options.buffer === 'function' ?
+    'options.buffer().byteLength' :
+    'options.buffer.byteLength';
+}
+
+const getReadFileBuffer = hideStackFrames((options, size) => {
+  let { buffer } = options;
+
+  if (typeof buffer === 'function') {
+    buffer = options.buffer(size);
+    validateBuffer.withoutStackTrace(buffer, 'options.buffer()');
+  }
+
+  if (buffer === undefined) {
+    return undefined;
+  }
+
+  if (!BufferIsBuffer(buffer)) {
+    buffer = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  }
+
+  if (size > buffer.byteLength) {
+    throw new ERR_INVALID_ARG_VALUE.HideStackFramesError(
+      getReadFileBufferByteLengthName(options),
+      buffer.byteLength,
+      `is smaller than the file size of ${size} bytes`,
+    );
+  }
+
+  return buffer;
+});
+
+const createReadFileBufferTooSmallError = hideStackFrames((name, byteLength) => {
+  return new ERR_INVALID_ARG_VALUE.HideStackFramesError(
+    name,
+    byteLength,
+    'is too small to contain the entire file',
+  );
+});
+
 const validatePosition = hideStackFrames((position, name, length) => {
   if (typeof position === 'number') {
     validateInteger.withoutStackTrace(position, name, -1);
@@ -970,6 +1027,10 @@ module.exports = {
   validateOffsetLengthWrite,
   validatePath,
   validatePosition,
+  validateReadFileBufferOptions,
+  getReadFileBuffer,
+  getReadFileBufferByteLengthName,
+  createReadFileBufferTooSmallError,
   validateRmOptions,
   validateRmOptionsSync,
   validateRmdirOptions,
