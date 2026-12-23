@@ -44,6 +44,7 @@ root. Use a fresh staging directory for each release.
 node --test deploy/wasmer/edge.test.mjs deploy/wasmer/edge-release.test.mjs
 node deploy/wasmer/package-edge.mjs
 wasmer package build deploy/wasmer/dist-edge --out openclaw-edge.webc
+node deploy/wasmer/check-http2.mjs openclaw-edge.webc
 checks="$(mktemp -d)"
 cp deploy/wasmer/package-edge-check.mjs "$checks/"
 wasmer run --entrypoint edge --volume "$checks:/checks" \

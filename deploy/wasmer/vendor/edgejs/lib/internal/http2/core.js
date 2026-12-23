@@ -2488,7 +2488,9 @@ class Http2Stream extends Duplex {
       return;
     }
 
-    this[kHandle]?.consumeInbound(remaining);
+    // Edge.js accounts for received bytes in OnDataChunkRecv and
+    // FlushQueuedInboundConsumption. Only newer bindings need this signal.
+    this[kHandle]?.consumeInbound?.(remaining);
     state.inboundDataUnreported = remaining;
   }
 
