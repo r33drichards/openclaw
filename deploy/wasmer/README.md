@@ -99,6 +99,13 @@ The gateway preload keeps newly created or dereferenced WeakRef targets
 alive through the current job on affected QuickJS builds. Without this
 workaround Undici can lose the response before resolving its fetch promise.
 
+On QuickJS builds without `Atomics.waitAsync`, the preload watches the
+shared cancellation and lease cells used by restored agent databases.
+It checks for a change every 25 ms or sooner at a timeout. It also handles
+same-thread notifications without a value change when a worker finishes
+observing a task. Notifications between threads require a persistent change
+to the cell. This fallback is specific to OpenClaw's worker protocols.
+
 ## Stock runtime comparison
 
 The build verifies the downloaded SQLite 3.55.0 amalgamation and WASI host

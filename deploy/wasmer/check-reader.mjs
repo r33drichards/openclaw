@@ -4,6 +4,38 @@ import childProcess, { fork } from "node:child_process";
 import { once } from "node:events";
 import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
+
+// On a restored agent, the execution worker waits for the gateway's
+// cancellation cell. A completed task can also notify without a store.
+const cancellation = new Int32Array(new SharedArrayBuffer(4));
+const lease = new BigInt64Array(new SharedArrayBuffer(8));
+const keepAlive = setTimeout(() => assert.fail("Async shared cell wait timed out"), 30000);
+try {
+  assert.equal(Atomics.waitAsync(cancellation, 0, 1).value, "not-equal");
+  assert.equal(Atomics.waitAsync(lease, 0, 0n, 0).value, "timed-out");
+  assert.equal(await Atomics.waitAsync(lease, 0, 0n, 10).value, "timed-out");
+  const local = Atomics.waitAsync(cancellation, 0, 0);
+  assert.ok(local.async);
+  Atomics.notify(cancellation, 0);
+  assert.equal(await local.value, "ok");
+  const remote = Atomics.waitAsync(cancellation, 0, 0);
+  const owner = Atomics.waitAsync(lease, 0, 0n);
+  const worker = new Worker(
+    `const { cancellation, lease } = require("node:worker_threads").workerData;
+     Atomics.store(cancellation, 0, 1);
+     Atomics.notify(cancellation, 0);
+     Atomics.store(lease, 0, 1n);
+     Atomics.notify(lease, 0);`,
+    { eval: true, workerData: { cancellation, lease } },
+  );
+  assert.equal((await once(worker, "exit"))[0], 0);
+  assert.equal(await remote.value, "ok");
+  assert.equal(await owner.value, "ok");
+  console.log("Agent startup cancellation, lease and local notification passed");
+} finally {
+  clearTimeout(keepAlive);
+}
 
 const path = "/edge-private/test-reader.sqlite";
 const db = new DatabaseSync(path);
