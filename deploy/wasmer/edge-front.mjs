@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const digest = (value) => createHash("sha256").update(value).digest();
+// A meta refresh can turn into a same-page navigation when the URL has a fragment.
+const retry = "setTimeout(() => location.reload(), 5000)";
+const retryHash = digest(retry).toString("base64");
 
 export async function issueOwnerLink(origin) {
   const dir = new URL("../dist/", import.meta.url);
@@ -119,6 +122,25 @@ export function createFront({ origin, root, port, ownerKey, checkpoint, issue = 
       return refuse(res, 421);
     }
     if (!ready) {
+      // A cold guest can spend several minutes starting. Reload the same
+      // document so the browser retains the owner handoff in its fragment.
+      if (req.method === "GET" && req.headers["sec-fetch-dest"] === "document") {
+        res.writeHead(503, {
+          "Cache-Control": "no-store",
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": `default-src 'none'; script-src 'sha256-${retryHash}'; frame-ancestors 'none'; base-uri 'none'`,
+          "Referrer-Policy": "no-referrer",
+          "Retry-After": "5",
+        });
+        res.end(
+          `<!doctype html><meta charset="utf-8"><script>${retry}</script>` +
+            '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+            '<meta name="color-scheme" content="light dark"><title>Starting OpenClaw</title>' +
+            "<h1>Starting OpenClaw</h1><p>The gateway can take a few minutes to start. " +
+            "This page will retry automatically.</p>",
+        );
+        return;
+      }
       return refuse(res);
     }
     if (req.url === "/_edge/owner") {

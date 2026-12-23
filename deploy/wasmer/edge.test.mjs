@@ -22,6 +22,11 @@ test("encrypted state restores real SQLite and excludes runtime logs", (t) => {
   const db = new DatabaseSync(join(root, "state", "example.sqlite"));
   db.exec("CREATE TABLE example(s);INSERT INTO example VALUES('persistent')");
   db.close();
+  // Startup requires the client DB that was migrated alongside the shared DB.
+  mkdirSync(join(root, "client"));
+  const credentials = new DatabaseSync(join(root, "client", "credentials.sqlite"));
+  credentials.exec("CREATE TABLE receipt(id);INSERT INTO receipt VALUES('local identity')");
+  credentials.close();
   writeFileSync(join(root, "logs"), "transient");
   writeFileSync(join(root, "openclaw.json"), "private configuration", { mode: 0o600 });
   const { data, digest } = encodeCheckpoint(root, key);
@@ -38,6 +43,11 @@ test("encrypted state restores real SQLite and excludes runtime logs", (t) => {
   const reader = new DatabaseSync(join(destination, "state", "example.sqlite"), { readOnly: true });
   assert.equal(reader.prepare("select s from example").get().s, "persistent");
   reader.close();
+  const client = new DatabaseSync(join(destination, "client", "credentials.sqlite"), {
+    readOnly: true,
+  });
+  assert.equal(client.prepare("select id from receipt").get().id, "local identity");
+  client.close();
   assert.throws(() => restoreCheckpoint(destination, key, data), { code: "EEXIST" });
 });
 
@@ -187,13 +197,14 @@ test("the Edge listener removes client attribution and checks readiness on versi
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
-  const call = async (host, path) => {
+  const call = async (host, path, navigation = false) => {
     const req = request({
       hostname: "127.0.0.1",
       port: server.address().port,
       path,
       headers: {
         host,
+        ...(navigation ? { "Sec-Fetch-Dest": "document" } : {}),
         "X-Forwarded-For": "127.0.0.1",
         "X-Forwarded-Host": "other.invalid",
         "X-Forwarded-Proto": "http",
@@ -205,9 +216,21 @@ test("the Edge listener removes client attribution and checks readiness on versi
     });
     req.end();
     const [res] = await once(req, "response");
-    res.resume();
+    if (navigation) {
+      assert.equal(res.headers["retry-after"], "5");
+      assert.equal(res.headers["cache-control"], "no-store");
+      let html = "";
+      for await (const chunk of res) {
+        html += chunk;
+      }
+      assert.match(html, /location\.reload\(\), 5000/u);
+      assert.doesNotMatch(html, /private-query/u);
+    } else {
+      res.resume();
+    }
     return res.statusCode;
   };
+  assert.equal(await call("example.org", "/?private-query", true), 503);
   assert.equal(await call("stage.invalid", "/ready"), 503);
   setReady(true);
   assert.equal(await call("stage.invalid", "/ready"), 200);

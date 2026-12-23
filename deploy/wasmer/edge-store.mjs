@@ -7,6 +7,7 @@ import pg from "pg";
 
 const roots = new Set([
   "state",
+  "client",
   "edge-bootstrap-used",
   "agents",
   "control",

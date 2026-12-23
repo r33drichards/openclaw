@@ -5,6 +5,7 @@ checkout. A small HTTP listener starts first on `PORT`. It forwards HTTP and
 WebSocket requests to the loopback gateway once OpenClaw reports ready and
 the first PostgreSQL checkpoint completes. Cold starts can take several
 minutes. The listener returns 503 with `Retry-After` while starting.
+Browser navigations to the configured origin retry every five seconds.
 
 This target is experimental and designed for one trusted operator. It
 runs QuickJS with the vendored Node 24.24.0 JS library and adapted Edge.js
@@ -19,7 +20,7 @@ Follow the [Linux build instructions](README.md) through
 root. Use a fresh staging directory for each release.
 
 ```sh
-node --test deploy/wasmer/edge.test.mjs
+node --test deploy/wasmer/edge.test.mjs deploy/wasmer/edge-release.test.mjs
 node deploy/wasmer/package-edge.mjs
 wasmer package build deploy/wasmer/dist-edge --out openclaw-edge.webc
 checks="$(mktemp -d)"
@@ -113,7 +114,9 @@ reconnect with the same browser and verify chat history and a second reply.
   share one external rate-limit identity.
 - SQLite uses rollback journals inside the guest. Every five seconds the
   launcher checks the selected private files, including agent databases,
-  configuration, device credentials and workspace. It rejects active
+  configuration, device credentials and workspace. The shared database
+  `state/openclaw.sqlite` and `client/credentials.sqlite` must be restored
+  together from the same checkpoint. The launcher rejects active
   journals, symlinks and unstable reads. Changed snapshots are compressed
   and encrypted using AES-256-GCM before replacing the single row in
   `openclaw_edge_state`. Temporary files, process locks, boot identity
