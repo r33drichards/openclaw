@@ -64,21 +64,28 @@ function wasmer(args) {
   }
   return result.stdout;
 }
-const current = JSON.parse(wasmer(["app", "get", app, "--format", "json"]));
+function wasmerJson(args) {
+  const output = wasmer([...args, "--format", "json"]);
+  try {
+    return JSON.parse(output);
+  } catch {
+    // A JSON parse error can include raw CLI output. Only [] proves an empty list.
+    throw new Error("Unexpected Wasmer JSON response");
+  }
+}
+const current = wasmerJson(["app", "get", app]);
 if (current.name !== config.name || current.url !== config.env.OPENCLAW_EDGE_ORIGIN) {
   throw new Error("Unexpected Wasmer application or origin");
 }
-const list = JSON.parse(
-  wasmer(["app", "secret", "list", "--non-interactive", "--app", app, "--format", "json"]),
-);
-if (!Array.isArray(list) || !list.every((item) => typeof item.name === "string")) {
+const list = wasmerJson(["app", "secret", "list", "--non-interactive", "--app", app]);
+if (!Array.isArray(list) || !list.every((item) => typeof item?.name === "string")) {
   throw new Error("Unexpected Wasmer secret metadata");
 }
 const keys = ["OPENCLAW_EDGE_STATE_KEY", "OPENCLAW_EDGE_PAIRING_KEY", "OPENCLAW_GATEWAY_TOKEN"];
 const existing = new Set(list.map((item) => item.name));
 const missing = keys.filter((name) => !existing.has(name));
 if (missing.length) {
-  const secrets = {};
+  const secrets = [];
   for (const name of missing) {
     const path = join(directory, name);
     if (!existsSync(path)) {
@@ -92,10 +99,11 @@ if (missing.length) {
     if (!/^[a-f0-9]{64}$/u.test(value)) {
       throw new Error("Invalid local key");
     }
-    secrets[name] = value;
+    secrets.push(name + "=" + value);
   }
-  const path = join(directory, "create-" + randomBytes(8).toString("hex") + ".json");
-  writeFileSync(path, JSON.stringify(secrets), { flag: "wx", mode: 0o600 });
+  // Wasmer 7.6 reads --from-file with dotenvy despite the CLI help naming JSON.
+  const path = join(directory, "create-" + randomBytes(8).toString("hex") + ".env");
+  writeFileSync(path, secrets.join("\n") + "\n", { flag: "wx", mode: 0o600 });
   try {
     wasmer(["app", "secret", "create", "--non-interactive", "--app", app, "--from-file", path]);
   } finally {
@@ -106,20 +114,16 @@ if (missing.length) {
   );
 }
 copyFileSync(join(here, "app.yaml"), join(project, "app.yaml"));
-const version = JSON.parse(
-  wasmer([
-    "app",
-    "deploy",
-    "--dir",
-    project,
-    "--non-interactive",
-    "--no-default",
-    "--no-wait",
-    "--no-persist-id",
-    "--format",
-    "json",
-  ]),
-);
+const version = wasmerJson([
+  "app",
+  "deploy",
+  "--dir",
+  project,
+  "--non-interactive",
+  "--no-default",
+  "--no-wait",
+  "--no-persist-id",
+]);
 if (!/^dav_[a-zA-Z0-9]+$/u.test(version.id)) {
   throw new Error("Verify the new app version in Wasmer");
 }
